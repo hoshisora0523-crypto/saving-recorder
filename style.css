@@ -101,33 +101,39 @@ select {
 
 .app-header h1 {
   margin: 0;
-  font-size: 1.05rem;
+  font-size: 0.98rem;
   font-weight: 800;
   letter-spacing: -0.01em;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .header-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 .icon-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 5px;
   background: var(--surface-subtle);
   border: 1px solid var(--border);
   border-radius: 10px;
-  padding: 8px 12px;
-  min-height: 38px;
-  font-size: 0.84rem;
-  font-weight: 600;
+  padding: 7px 10px;
+  min-height: 36px;
+  font-size: 0.8rem;
+  font-weight: 700;
   cursor: pointer;
   color: var(--text);
   white-space: nowrap;
+  max-width: 112px;
+  overflow: hidden;
+  text-overflow: ellipsis;
   transition: background 0.15s, border-color 0.15s, transform 0.08s;
 }
 
@@ -140,6 +146,30 @@ select {
   background: var(--primary-soft);
   border-color: var(--primary-border);
   color: var(--primary-hover);
+}
+
+.sync-status-btn {
+  padding: 7px 9px;
+}
+
+.sync-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #cbd5e1;
+  flex-shrink: 0;
+}
+
+.sync-dot.connecting {
+  background: #f59e0b;
+}
+
+.sync-dot.connected {
+  background: var(--primary);
+}
+
+.sync-dot.error {
+  background: var(--danger);
 }
 
 /* メインコンテナ */
@@ -250,6 +280,33 @@ select {
   font-size: 0.72rem;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
+}
+
+.member-breakdown {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.member-stat-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 0.76rem;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.member-stat-chip strong {
+  color: var(--primary-hover);
+  font-weight: 800;
 }
 
 /* クイックボタン */
@@ -947,6 +1004,76 @@ input[type="file"] {
 
 .full-width-btn {
   width: 100%;
+}
+
+.sync-banner {
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sync-banner.connected {
+  background: var(--primary-soft);
+  border-color: var(--primary-border);
+}
+
+.sync-banner.error {
+  background: var(--danger-soft);
+  border-color: #fecaca;
+}
+
+.sync-banner-state {
+  font-size: 0.86rem;
+  font-weight: 800;
+  color: var(--text);
+}
+
+.sync-banner.connected .sync-banner-state {
+  color: var(--primary-hover);
+}
+
+.sync-banner.error .sync-banner-state {
+  color: var(--danger);
+}
+
+.sync-banner-desc {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
+.room-input-row {
+  display: flex;
+  gap: 6px;
+}
+
+.room-input-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.toggle-vis-btn {
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  border-radius: var(--radius-sm);
+  padding: 0 12px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--text-secondary);
+  cursor: pointer;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.sync-primary-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
 /* トースト */

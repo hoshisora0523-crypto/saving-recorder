@@ -1,9 +1,10 @@
-const CACHE_NAME = "saving-recorder-v4";
+const CACHE_NAME = "saving-recorder-v5";
 const CORE_ASSETS = [
   "./",
   "./index.html",
   "./style.css",
   "./app.js",
+  "./firebase-config.js",
   "./manifest.json"
 ];
 const OPTIONAL_ASSETS = [

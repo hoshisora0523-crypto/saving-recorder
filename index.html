@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="description" content="日常の小さな節約や自炊による外食比較の節約額を、API設定不要・ワンタップで記録し可視化するモバイル優先の節約レコーダー。" />
+  <meta name="description" content="日常の小さな節約や自炊による外食比較の節約額を、ワンタップで記録・家族リアルタイム共有できるモバイル優先の節約レコーダー。" />
   <meta name="theme-color" content="#059669" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
@@ -27,6 +27,10 @@
         <button type="button" class="icon-btn install-btn" id="installAppBtn" hidden>
           ホームに追加
         </button>
+        <button type="button" class="icon-btn sync-status-btn" id="openSyncBtn" aria-label="家族共有設定を開く">
+          <span class="sync-dot" id="syncDot" aria-hidden="true"></span>
+          <span id="syncStatusText">家族共有</span>
+        </button>
         <button type="button" class="icon-btn" id="openSettingsBtn" aria-label="設定を開く">
           <span id="memberBadgeText">設定</span>
         </button>
@@ -49,6 +53,8 @@
           <div class="summary-sub" id="monthCount">今月 0件</div>
         </div>
       </div>
+      <!-- 家族メンバー別内訳（メンバー名付き記録があるとき自動表示） -->
+      <div class="member-breakdown" id="memberBreakdown" hidden></div>
     </section>
 
     <!-- 機能1: クイック節約ボタン -->
@@ -171,7 +177,7 @@
       <div class="chart-wrap" id="monthlyChart" role="img" aria-label="過去の月別節約額グラフ"></div>
     </section>
 
-    <!-- 履歴 & データ管理（家族共有向けJSON入出力） -->
+    <!-- 履歴 & データ管理（JSON入出力バックアップ） -->
     <section class="card" aria-labelledby="historySectionTitle">
       <div class="card-header history-header">
         <h2 class="card-title" id="historySectionTitle">最近の記録</h2>
@@ -187,6 +193,44 @@
       </div>
     </section>
   </main>
+
+  <!-- 家族リアルタイム共有モーダル（Firebase） -->
+  <div class="modal-backdrop" id="syncModal" role="dialog" aria-modal="true" aria-labelledby="syncModalTitle" hidden>
+    <div class="modal">
+      <h2 id="syncModalTitle">家族リアルタイム共有（Firebase）</h2>
+      <div class="sync-banner" id="syncBanner">
+        <span class="sync-banner-state" id="syncBannerState">未接続（この端末のみに保存中）</span>
+        <p class="sync-banner-desc" id="syncBannerDesc"></p>
+      </div>
+
+      <label class="field-label">
+        <span>家族の合言葉（8〜64文字の半角英数字・記号）</span>
+        <div class="room-input-row">
+          <input
+            type="text"
+            id="roomCodeInput"
+            minlength="8"
+            maxlength="64"
+            placeholder="例：hoshisora-family-2026"
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <button type="button" class="toggle-vis-btn" id="generateRoomBtn">自動作成</button>
+        </div>
+      </label>
+
+      <div class="sync-primary-actions">
+        <button type="button" class="primary-action-btn save-btn" id="connectRoomBtn">この合言葉で同期を開始</button>
+        <button type="button" class="secondary-btn" id="copyInviteBtn" hidden>家族を招待するリンクをコピー</button>
+        <button type="button" class="secondary-btn" id="uploadLocalBtn" hidden>この端末の記録を家族ルームへ追加同期</button>
+        <button type="button" class="danger-outline-btn" id="disconnectRoomBtn" hidden>同期を解除（この端末のみに戻す）</button>
+      </div>
+
+      <div class="modal-actions">
+        <button type="button" class="icon-btn" id="closeSyncBtn">閉じる</button>
+      </div>
+    </div>
+  </div>
 
   <!-- 設定モーダル（メンバー名・自炊目安単価の調整） -->
   <div class="modal-backdrop" id="settingsModal" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle" hidden>
@@ -239,6 +283,7 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script src="./app.js" defer></script>
+  <script src="./firebase-config.js"></script>
+  <script type="module" src="./app.js"></script>
 </body>
 </html>

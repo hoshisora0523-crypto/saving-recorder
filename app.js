@@ -1,775 +1,1270 @@
-(() => {
-  "use strict";
+const STORAGE_KEY = "saving_app_records_v1";
+const LOCAL_BACKUP_KEY = "saving_app_local_unsynced_v1";
+const PREFS_STORAGE_KEY = "saving_app_prefs_v1";
+const INITIAL_HISTORY_LIMIT = 30;
+const FIREBASE_SDK_VERSION = "11.6.1";
+const ROOM_CODE_PATTERN = /^[a-zA-Z0-9_-]{8,64}$/;
 
-  const STORAGE_KEY = "saving_app_records_v1";
-  const PREFS_STORAGE_KEY = "saving_app_prefs_v1";
-  const INITIAL_HISTORY_LIMIT = 30;
+const DEFAULT_TIERS = {
+  light: { label: "軽食・昼", price: 400 },
+  standard: { label: "ふつう", price: 600 },
+  hearty: { label: "しっかり・夜", price: 900 }
+};
 
-  const DEFAULT_TIERS = {
-    light: { label: "軽食・昼", price: 400 },
-    standard: { label: "ふつう", price: 600 },
-    hearty: { label: "しっかり・夜", price: 900 }
-  };
+let records = loadRecordsFromKey(STORAGE_KEY);
+let prefs = loadPrefs();
+let lastAddedId = null;
+let chartRangeMonths = 6;
+let selectedChartMonthKey = null;
+let showAllHistory = false;
+let pendingImportRecords = null;
+let toastTimer = null;
+let deferredInstallPrompt = null;
 
-  let records = loadRecords();
-  let prefs = loadPrefs();
-  let lastAddedId = null;
-  let chartRangeMonths = 6;
-  let selectedChartMonthKey = null;
-  let showAllHistory = false;
-  let pendingImportRecords = null;
-  let toastTimer = null;
-  let deferredInstallPrompt = null;
+// Firebase リアルタイム同期状態
+let firebaseSdk = null;
+let firebaseApp = null;
+let firebaseAuth = null;
+let firestoreDb = null;
+let unsubscribeSnapshot = null;
+let syncState = "local"; // "local" | "unconfigured" | "connecting" | "connected" | "error"
+let syncErrorMessage = "";
 
-  // DOM 要素
-  const totalAmountEl = document.getElementById("totalAmount");
-  const monthAmountEl = document.getElementById("monthAmount");
-  const totalCountEl = document.getElementById("totalCount");
-  const monthCountEl = document.getElementById("monthCount");
-  const monthLabelEl = document.getElementById("monthLabel");
-  const undoBtn = document.getElementById("undoBtn");
+// DOM 要素
+const totalAmountEl = document.getElementById("totalAmount");
+const monthAmountEl = document.getElementById("monthAmount");
+const totalCountEl = document.getElementById("totalCount");
+const monthCountEl = document.getElementById("monthCount");
+const monthLabelEl = document.getElementById("monthLabel");
+const memberBreakdownEl = document.getElementById("memberBreakdown");
+const undoBtn = document.getElementById("undoBtn");
 
-  const memberBadgeText = document.getElementById("memberBadgeText");
-  const installAppBtn = document.getElementById("installAppBtn");
+const memberBadgeText = document.getElementById("memberBadgeText");
+const installAppBtn = document.getElementById("installAppBtn");
+const syncDot = document.getElementById("syncDot");
+const syncStatusText = document.getElementById("syncStatusText");
 
-  const cookingFormulaHint = document.getElementById("cookingFormulaHint");
-  const tierPriceLight = document.getElementById("tierPriceLight");
-  const tierPriceStandard = document.getElementById("tierPriceStandard");
-  const tierPriceHearty = document.getElementById("tierPriceHearty");
-  const recordCookingBtn = document.getElementById("recordCookingBtn");
+const cookingFormulaHint = document.getElementById("cookingFormulaHint");
+const tierPriceLight = document.getElementById("tierPriceLight");
+const tierPriceStandard = document.getElementById("tierPriceStandard");
+const tierPriceHearty = document.getElementById("tierPriceHearty");
+const recordCookingBtn = document.getElementById("recordCookingBtn");
 
-  const customForm = document.getElementById("customForm");
-  const customAmountInput = document.getElementById("customAmountInput");
-  const customMemoInput = document.getElementById("customMemoInput");
-  const presetTagButtons = document.querySelectorAll(".tag-chip");
+const customForm = document.getElementById("customForm");
+const customAmountInput = document.getElementById("customAmountInput");
+const customMemoInput = document.getElementById("customMemoInput");
+const presetTagButtons = document.querySelectorAll(".tag-chip");
 
-  const chartDetailEl = document.getElementById("chartDetail");
-  const monthlyChartEl = document.getElementById("monthlyChart");
+const chartDetailEl = document.getElementById("chartDetail");
+const monthlyChartEl = document.getElementById("monthlyChart");
 
-  const historyListEl = document.getElementById("historyList");
-  const historyMoreWrap = document.getElementById("historyMoreWrap");
-  const showMoreBtn = document.getElementById("showMoreBtn");
+const historyListEl = document.getElementById("historyList");
+const historyMoreWrap = document.getElementById("historyMoreWrap");
+const showMoreBtn = document.getElementById("showMoreBtn");
 
-  const settingsModal = document.getElementById("settingsModal");
-  const memberNameInput = document.getElementById("memberNameInput");
-  const settingLightInput = document.getElementById("settingLightInput");
-  const settingStandardInput = document.getElementById("settingStandardInput");
-  const settingHeartyInput = document.getElementById("settingHeartyInput");
+const syncModal = document.getElementById("syncModal");
+const syncBanner = document.getElementById("syncBanner");
+const syncBannerState = document.getElementById("syncBannerState");
+const syncBannerDesc = document.getElementById("syncBannerDesc");
+const roomCodeInput = document.getElementById("roomCodeInput");
+const generateRoomBtn = document.getElementById("generateRoomBtn");
+const connectRoomBtn = document.getElementById("connectRoomBtn");
+const copyInviteBtn = document.getElementById("copyInviteBtn");
+const uploadLocalBtn = document.getElementById("uploadLocalBtn");
+const disconnectRoomBtn = document.getElementById("disconnectRoomBtn");
 
-  const importFileInput = document.getElementById("importFileInput");
-  const importModal = document.getElementById("importModal");
-  const importSummaryText = document.getElementById("importSummaryText");
+const settingsModal = document.getElementById("settingsModal");
+const memberNameInput = document.getElementById("memberNameInput");
+const settingLightInput = document.getElementById("settingLightInput");
+const settingStandardInput = document.getElementById("settingStandardInput");
+const settingHeartyInput = document.getElementById("settingHeartyInput");
 
-  const toastEl = document.getElementById("toast");
+const importFileInput = document.getElementById("importFileInput");
+const importModal = document.getElementById("importModal");
+const importSummaryText = document.getElementById("importSummaryText");
 
-  // --- ストレージ読み書き ---
+const toastEl = document.getElementById("toast");
 
-  function loadRecords() {
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (!raw) return [];
-      const parsed = JSON.parse(raw);
-      if (!Array.isArray(parsed)) return [];
-      return parsed.filter((item) => item && typeof item === "object" && Number.isFinite(Number(item.amount)));
-    } catch (err) {
-      console.error("Failed to load records:", err);
-      return [];
-    }
+// --- ストレージ読み書き ---
+
+function loadRecordsFromKey(key) {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((item) => item && typeof item === "object" && Number.isFinite(Number(item.amount)));
+  } catch (err) {
+    console.error("Failed to load records:", err);
+    return [];
   }
+}
 
-  function loadPrefs() {
-    const defaults = {
-      servings: 1,
-      tier: "standard",
-      memberName: "",
-      tierPrices: {
-        light: DEFAULT_TIERS.light.price,
-        standard: DEFAULT_TIERS.standard.price,
-        hearty: DEFAULT_TIERS.hearty.price
-      }
-    };
-    try {
-      const raw = localStorage.getItem(PREFS_STORAGE_KEY);
-      if (!raw) return defaults;
-      const parsed = JSON.parse(raw);
-      const servings = Number.isInteger(parsed.servings) && parsed.servings >= 1 && parsed.servings <= 6
+function loadPrefs() {
+  const defaults = {
+    servings: 1,
+    tier: "standard",
+    memberName: "",
+    roomCode: "",
+    tierPrices: {
+      light: DEFAULT_TIERS.light.price,
+      standard: DEFAULT_TIERS.standard.price,
+      hearty: DEFAULT_TIERS.hearty.price
+    }
+  };
+  try {
+    const raw = localStorage.getItem(PREFS_STORAGE_KEY);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw);
+    const servings =
+      Number.isInteger(parsed.servings) && parsed.servings >= 1 && parsed.servings <= 6
         ? parsed.servings
         : defaults.servings;
-      const tier = DEFAULT_TIERS[parsed.tier] ? parsed.tier : defaults.tier;
-      const memberName = typeof parsed.memberName === "string" ? parsed.memberName.trim().slice(0, 16) : "";
-      const tp = parsed.tierPrices || {};
-      return {
-        servings,
-        tier,
-        memberName,
-        tierPrices: {
-          light: normalizePositiveInt(tp.light, DEFAULT_TIERS.light.price),
-          standard: normalizePositiveInt(tp.standard, DEFAULT_TIERS.standard.price),
-          hearty: normalizePositiveInt(tp.hearty, DEFAULT_TIERS.hearty.price)
-        }
-      };
-    } catch {
-      return defaults;
-    }
+    const tier = DEFAULT_TIERS[parsed.tier] ? parsed.tier : defaults.tier;
+    const memberName = typeof parsed.memberName === "string" ? parsed.memberName.trim().slice(0, 16) : "";
+    const roomCode =
+      typeof parsed.roomCode === "string" && ROOM_CODE_PATTERN.test(parsed.roomCode.trim())
+        ? parsed.roomCode.trim()
+        : "";
+    const tp = parsed.tierPrices || {};
+    return {
+      servings,
+      tier,
+      memberName,
+      roomCode,
+      tierPrices: {
+        light: normalizePositiveInt(tp.light, DEFAULT_TIERS.light.price),
+        standard: normalizePositiveInt(tp.standard, DEFAULT_TIERS.standard.price),
+        hearty: normalizePositiveInt(tp.hearty, DEFAULT_TIERS.hearty.price)
+      }
+    };
+  } catch {
+    return defaults;
   }
+}
 
-  function savePrefs() {
-    try {
-      localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(prefs));
-    } catch (err) {
-      console.error("Failed to save prefs:", err);
-    }
+function savePrefs() {
+  try {
+    localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(prefs));
+  } catch (err) {
+    console.error("Failed to save prefs:", err);
   }
+}
 
-  function normalizePositiveInt(val, fallback) {
-    const num = Math.round(Number(val));
-    return Number.isFinite(num) && num >= 50 ? num : fallback;
+function normalizePositiveInt(val, fallback) {
+  const num = Math.round(Number(val));
+  return Number.isFinite(num) && num >= 50 ? num : fallback;
+}
+
+function hasValidFirebaseConfig() {
+  const cfg = window.FIREBASE_CONFIG;
+  return Boolean(cfg && typeof cfg === "object" && cfg.apiKey && cfg.projectId && cfg.appId);
+}
+
+// --- ユーティリティ ---
+
+function generateId() {
+  if (window.crypto && typeof window.crypto.randomUUID === "function") {
+    return window.crypto.randomUUID();
   }
+  return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
 
-  // --- ユーティリティ ---
-
-  function generateId() {
-    if (window.crypto && typeof window.crypto.randomUUID === "function") {
-      return window.crypto.randomUUID();
-    }
-    return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+function generateRoomCode() {
+  const chars = "abcdefghjkmnpqrstuvwxyz23456789";
+  const bytes = new Uint8Array(12);
+  if (window.crypto && typeof window.crypto.getRandomValues === "function") {
+    window.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
   }
+  const token = Array.from(bytes, (b) => chars[b % chars.length]).join("");
+  return `family-${token.slice(0, 4)}-${token.slice(4, 8)}-${token.slice(8, 12)}`;
+}
 
-  function toFiniteNumber(value, fallback) {
-    if (value === null || value === undefined || value === "") return fallback;
-    const num = Number(value);
-    return Number.isFinite(num) ? num : fallback;
+function toFiniteNumber(value, fallback) {
+  if (value === null || value === undefined || value === "") return fallback;
+  const num = Number(value);
+  return Number.isFinite(num) ? num : fallback;
+}
+
+function getMonthKeyFromDate(dateObj) {
+  if (!(dateObj instanceof Date) || Number.isNaN(dateObj.getTime())) {
+    return "";
   }
+  return `${dateObj.getFullYear()}-${String(dateObj.getMonth() + 1).padStart(2, "0")}`;
+}
 
-  function getMonthKeyFromDate(dateObj) {
-    if (!(dateObj instanceof Date) || Number.isNaN(dateObj.getTime())) {
-      return "";
-    }
-    return `${dateObj.getFullYear()}-${String(dateObj.getMonth() + 1).padStart(2, "0")}`;
+function getCurrentMonthKey() {
+  return getMonthKeyFromDate(new Date());
+}
+
+function formatYen(num) {
+  return "¥" + Math.round(Number(num || 0)).toLocaleString("ja-JP");
+}
+
+function formatCompactYen(num) {
+  const val = Math.round(Number(num || 0));
+  if (val === 0) return "";
+  if (val >= 10000) {
+    const man = val / 10000;
+    return `${man >= 10 ? Math.round(man) : man.toFixed(1).replace(/\.0$/, "")}万`;
   }
+  return `¥${val.toLocaleString("ja-JP")}`;
+}
 
-  function getCurrentMonthKey() {
-    return getMonthKeyFromDate(new Date());
-  }
+function formatDateLabel(isoStr) {
+  const d = new Date(isoStr);
+  if (Number.isNaN(d.getTime())) return "-";
+  const nowYear = new Date().getFullYear();
+  const yearPrefix = d.getFullYear() !== nowYear ? `${d.getFullYear()}/` : "";
+  const mm = d.getMonth() + 1;
+  const dd = d.getDate();
+  const hh = String(d.getHours()).padStart(2, "0");
+  const min = String(d.getMinutes()).padStart(2, "0");
+  return `${yearPrefix}${mm}/${dd} ${hh}:${min}`;
+}
 
-  function formatYen(num) {
-    return "¥" + Math.round(Number(num || 0)).toLocaleString("ja-JP");
-  }
+function escapeHtml(str) {
+  return String(str)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
 
-  function formatCompactYen(num) {
-    const val = Math.round(Number(num || 0));
-    if (val === 0) return "";
-    if (val >= 10000) {
-      const man = val / 10000;
-      return `${man >= 10 ? Math.round(man) : man.toFixed(1).replace(/\.0$/, "")}万`;
-    }
-    return `¥${val.toLocaleString("ja-JP")}`;
-  }
+function showToast(msg) {
+  toastEl.textContent = msg;
+  toastEl.classList.add("show");
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    toastEl.classList.remove("show");
+    toastTimer = null;
+  }, 2600);
+}
 
-  function formatDateLabel(isoStr) {
-    const d = new Date(isoStr);
-    if (Number.isNaN(d.getTime())) return "-";
-    const nowYear = new Date().getFullYear();
-    const yearPrefix = d.getFullYear() !== nowYear ? `${d.getFullYear()}/` : "";
-    const mm = d.getMonth() + 1;
-    const dd = d.getDate();
-    const hh = String(d.getHours()).padStart(2, "0");
-    const min = String(d.getMinutes()).padStart(2, "0");
-    return `${yearPrefix}${mm}/${dd} ${hh}:${min}`;
-  }
-
-  function escapeHtml(str) {
-    return String(str)
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;")
-      .replace(/'/g, "&#39;");
-  }
-
-  function showToast(msg) {
-    toastEl.textContent = msg;
-    toastEl.classList.add("show");
-    if (toastTimer) clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => {
-      toastEl.classList.remove("show");
-      toastTimer = null;
-    }, 2400);
-  }
-
-  function pulseSummary() {
+function pulseSummary() {
+  totalAmountEl.classList.remove("pop");
+  monthAmountEl.classList.remove("pop");
+  void totalAmountEl.offsetWidth;
+  totalAmountEl.classList.add("pop");
+  monthAmountEl.classList.add("pop");
+  setTimeout(() => {
     totalAmountEl.classList.remove("pop");
     monthAmountEl.classList.remove("pop");
-    void totalAmountEl.offsetWidth;
-    totalAmountEl.classList.add("pop");
-    monthAmountEl.classList.add("pop");
-    setTimeout(() => {
-      totalAmountEl.classList.remove("pop");
-      monthAmountEl.classList.remove("pop");
-    }, 220);
+  }, 220);
+}
+
+function persistLocalCache() {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(records));
+  } catch (err) {
+    console.error("Failed to save records:", err);
+    showToast("ローカル保存に失敗しました（ストレージ容量を確認してください）");
+  }
+}
+
+function saveLocalRecords({ animateSummary = false } = {}) {
+  persistLocalCache();
+  render();
+  if (animateSummary) pulseSummary();
+}
+
+function sanitizeRecordForFirestore(rec) {
+  const docData = {
+    id: String(rec.id),
+    date: String(rec.date),
+    amount: Math.min(10000000, Math.max(0, Math.round(Number(rec.amount) || 0))),
+    label: String(rec.label || "節約記録").slice(0, 100),
+    type: String(rec.type || "custom").slice(0, 32)
+  };
+  if (typeof rec.member === "string" && rec.member.trim()) {
+    docData.member = rec.member.trim().slice(0, 16);
+  }
+  if (Number.isInteger(Number(rec.servings)) && Number(rec.servings) >= 1 && Number(rec.servings) <= 20) {
+    docData.servings = Number(rec.servings);
+  }
+  if (Number.isFinite(Number(rec.unitPrice)) && Number(rec.unitPrice) >= 0 && Number(rec.unitPrice) <= 100000) {
+    docData.unitPrice = Math.round(Number(rec.unitPrice));
+  }
+  return docData;
+}
+
+// --- Firebase リアルタイム同期 ---
+
+function isCloudSynced() {
+  return syncState === "connected" && Boolean(firestoreDb && prefs.roomCode);
+}
+
+function updateSyncUI() {
+  syncDot.className = "sync-dot";
+  syncBanner.className = "sync-banner";
+
+  const hasLocalBackup = loadRecordsFromKey(LOCAL_BACKUP_KEY).length > 0;
+
+  if (!hasValidFirebaseConfig()) {
+    syncStatusText.textContent = "家族共有";
+    syncBannerState.textContent = "Firebase 未設定（ローカル保存中）";
+    syncBannerDesc.textContent =
+      "リポジトリの firebase-config.js に Firebase の設定を貼り付けると、家族4人のスマホでリアルタイム同期が有効になります。設定前もこのまま単体で使えます。";
+    connectRoomBtn.disabled = true;
+    copyInviteBtn.hidden = true;
+    uploadLocalBtn.hidden = true;
+    disconnectRoomBtn.hidden = true;
+    return;
   }
 
-  function saveRecords({ animateSummary = false } = {}) {
+  connectRoomBtn.disabled = false;
+
+  if (syncState === "connecting") {
+    syncDot.classList.add("connecting");
+    syncStatusText.textContent = "接続中";
+    syncBannerState.textContent = "家族ルームへ接続中...";
+    syncBannerDesc.textContent = `合言葉「${prefs.roomCode}」に接続しています。`;
+    copyInviteBtn.hidden = true;
+    uploadLocalBtn.hidden = true;
+    disconnectRoomBtn.hidden = false;
+  } else if (syncState === "connected") {
+    syncDot.classList.add("connected");
+    syncStatusText.textContent = "同期中";
+    syncBanner.classList.add("connected");
+    syncBannerState.textContent = "家族リアルタイム同期中";
+    syncBannerDesc.textContent =
+      "同じ合言葉を使う家族全員のスマホと自動同期されます。下のボタンで招待リンクをLINE等に送ると、家族は1タップで参加できます。";
+    copyInviteBtn.hidden = false;
+    uploadLocalBtn.hidden = !hasLocalBackup;
+    disconnectRoomBtn.hidden = false;
+  } else if (syncState === "error") {
+    syncDot.classList.add("error");
+    syncStatusText.textContent = "同期エラー";
+    syncBanner.classList.add("error");
+    syncBannerState.textContent = "同期エラー（ローカル表示中）";
+    syncBannerDesc.textContent =
+      syncErrorMessage || "Firebase の匿名認証または Firestore ルール設定を確認してください。";
+    copyInviteBtn.hidden = true;
+    uploadLocalBtn.hidden = true;
+    disconnectRoomBtn.hidden = Boolean(prefs.roomCode);
+  } else {
+    syncStatusText.textContent = "家族共有";
+    syncBannerState.textContent = "未接続（この端末のみに保存中）";
+    syncBannerDesc.textContent =
+      "家族共通の合言葉（8文字以上）を決めて「同期を開始」を押すと、同じ合言葉を入れた家族全員の記録がリアルタイムに合算されます。";
+    copyInviteBtn.hidden = true;
+    uploadLocalBtn.hidden = true;
+    disconnectRoomBtn.hidden = true;
+  }
+}
+
+async function ensureFirebaseInitialized() {
+  if (firestoreDb && firebaseAuth && firebaseSdk) return true;
+  if (!hasValidFirebaseConfig()) return false;
+
+  const base = `https://www.gstatic.com/firebasejs/${FIREBASE_SDK_VERSION}`;
+  const [appMod, authMod, fsMod] = await Promise.all([
+    import(`${base}/firebase-app.js`),
+    import(`${base}/firebase-auth.js`),
+    import(`${base}/firebase-firestore.js`)
+  ]);
+
+  firebaseSdk = { ...appMod, ...authMod, ...fsMod };
+  firebaseApp = appMod.getApps().length > 0 ? appMod.getApps()[0] : appMod.initializeApp(window.FIREBASE_CONFIG);
+  firebaseAuth = authMod.getAuth(firebaseApp);
+
+  try {
+    firestoreDb = fsMod.initializeFirestore(firebaseApp, {
+      localCache: fsMod.persistentLocalCache({
+        tabManager: fsMod.persistentMultipleTabManager()
+      })
+    });
+  } catch {
+    firestoreDb = fsMod.getFirestore(firebaseApp);
+  }
+
+  return true;
+}
+
+function stopRealtimeListener() {
+  if (typeof unsubscribeSnapshot === "function") {
+    unsubscribeSnapshot();
+    unsubscribeSnapshot = null;
+  }
+}
+
+async function connectToFamilyRoom(roomCode, { backupExistingLocal = true } = {}) {
+  const trimmed = String(roomCode || "").trim();
+  if (!ROOM_CODE_PATTERN.test(trimmed)) {
+    showToast("合言葉は8〜64文字の半角英数字・ハイフン・アンダースコアで入力してください");
+    return false;
+  }
+  if (!hasValidFirebaseConfig()) {
+    syncState = "unconfigured";
+    updateSyncUI();
+    showToast("先に firebase-config.js を設定してください");
+    return false;
+  }
+
+  stopRealtimeListener();
+
+  // 初回接続前にローカル記録を退避（後で家族ルームへ追加同期できるようにする）
+  if (backupExistingLocal && !prefs.roomCode && records.length > 0) {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(records));
-    } catch (err) {
-      console.error("Failed to save records:", err);
-      showToast("保存に失敗しました（ストレージ容量を確認してください）");
+      localStorage.setItem(LOCAL_BACKUP_KEY, JSON.stringify(records));
+    } catch {
+      // ignore
     }
-    render();
-    if (animateSummary) pulseSummary();
   }
 
-  // --- 自炊プリセットUI更新 ---
+  prefs.roomCode = trimmed;
+  savePrefs();
+  roomCodeInput.value = trimmed;
 
-  function syncPrefsUI() {
-    memberBadgeText.textContent = prefs.memberName ? `設定（${prefs.memberName}）` : "設定";
+  syncState = "connecting";
+  syncErrorMessage = "";
+  updateSyncUI();
 
-    tierPriceLight.textContent = `${formatYen(prefs.tierPrices.light)}/人`;
-    tierPriceStandard.textContent = `${formatYen(prefs.tierPrices.standard)}/人`;
-    tierPriceHearty.textContent = `${formatYen(prefs.tierPrices.hearty)}/人`;
+  try {
+    await ensureFirebaseInitialized();
+    if (!firebaseAuth.currentUser) {
+      await firebaseSdk.signInAnonymously(firebaseAuth);
+    }
 
-    document.querySelectorAll(".serving-chip").forEach((chip) => {
-      const active = Number(chip.dataset.val) === prefs.servings;
-      chip.classList.toggle("active", active);
-      chip.setAttribute("aria-checked", String(active));
-    });
+    const colRef = firebaseSdk.collection(firestoreDb, "families", trimmed, "records");
+    unsubscribeSnapshot = firebaseSdk.onSnapshot(
+      colRef,
+      (snapshot) => {
+        const cloudRecords = [];
+        snapshot.forEach((docSnap) => {
+          const d = docSnap.data();
+          if (d && Number.isFinite(Number(d.amount)) && d.date) {
+            cloudRecords.push({
+              id: d.id || docSnap.id,
+              date: String(d.date),
+              amount: Math.round(Number(d.amount)),
+              label: String(d.label || "節約記録"),
+              type: String(d.type || "synced"),
+              ...(d.member ? { member: String(d.member) } : {}),
+              ...(d.servings ? { servings: Number(d.servings) } : {}),
+              ...(d.unitPrice !== undefined ? { unitPrice: Number(d.unitPrice) } : {})
+            });
+          }
+        });
 
-    document.querySelectorAll(".tier-chip").forEach((chip) => {
-      const active = chip.dataset.tier === prefs.tier;
-      chip.classList.toggle("active", active);
-      chip.setAttribute("aria-checked", String(active));
-    });
+        const wasConnecting = syncState !== "connected";
+        syncState = "connected";
+        syncErrorMessage = "";
+        records = cloudRecords;
+        persistLocalCache();
+        updateSyncUI();
+        render();
 
-    const unitPrice = prefs.tierPrices[prefs.tier];
-    const total = prefs.servings * unitPrice;
-    cookingFormulaHint.textContent = `${prefs.servings}人 × ${formatYen(unitPrice)}`;
-    recordCookingBtn.textContent = `自炊を記録する（${prefs.servings}人分・+${formatYen(total)}）`;
-  }
-
-  // --- メイン描画 ---
-
-  function render() {
-    const now = new Date();
-    const currentMonthKey = getMonthKeyFromDate(now);
-    monthLabelEl.textContent = `${now.getMonth() + 1}月の節約額`;
-
-    let total = 0;
-    let monthTotal = 0;
-    let monthCount = 0;
-
-    for (const r of records) {
-      const amount = Number(r.amount) || 0;
-      total += amount;
-      const recMonthKey = getMonthKeyFromDate(new Date(r.date));
-      if (recMonthKey === currentMonthKey) {
-        monthTotal += amount;
-        monthCount += 1;
+        if (wasConnecting) {
+          showToast("家族ルームとリアルタイム同期しました");
+        }
+      },
+      (err) => {
+        console.error("Firestore snapshot error:", err);
+        syncState = "error";
+        syncErrorMessage =
+          err?.code === "permission-denied"
+            ? "アクセス権限エラーです。Firebase Console で「匿名認証」と「Firestore ルール」が公開されているか確認してください。"
+            : `接続エラー: ${err?.message || "通信に失敗しました"}`;
+        updateSyncUI();
       }
-    }
+    );
 
-    totalAmountEl.textContent = formatYen(total);
-    monthAmountEl.textContent = formatYen(monthTotal);
-    totalCountEl.textContent = `${records.length.toLocaleString("ja-JP")}件の記録`;
-    monthCountEl.textContent = `今月 ${monthCount.toLocaleString("ja-JP")}件`;
-    undoBtn.disabled = records.length === 0;
-
-    renderMonthlyChart(currentMonthKey);
-    renderHistory();
+    return true;
+  } catch (err) {
+    console.error("Firebase connect error:", err);
+    syncState = "error";
+    syncErrorMessage =
+      err?.code === "auth/operation-not-allowed"
+        ? "Firebase Console → Authentication → Sign-in method で「匿名（Anonymous）」を有効にしてください。"
+        : `接続に失敗しました: ${err?.message || err}`;
+    updateSyncUI();
+    showToast("家族ルームへの接続に失敗しました");
+    return false;
   }
+}
 
-  // --- 月別推移グラフ描画 ---
+function disconnectFamilyRoom() {
+  stopRealtimeListener();
+  prefs.roomCode = "";
+  savePrefs();
+  syncState = hasValidFirebaseConfig() ? "local" : "unconfigured";
+  syncErrorMessage = "";
+  updateSyncUI();
+  showToast("家族同期を解除しました（現在の記録はこの端末に残っています）");
+}
 
-  function buildMonthlyBuckets(monthsCount) {
-    const now = new Date();
-    const bucketMap = new Map();
-    const buckets = [];
-
-    for (let i = monthsCount - 1; i >= 0; i -= 1) {
-      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-      const key = getMonthKeyFromDate(d);
-      const bucket = {
-        key,
-        year: d.getFullYear(),
-        month: d.getMonth() + 1,
-        label: `${d.getMonth() + 1}月`,
-        total: 0,
-        count: 0
-      };
-      buckets.push(bucket);
-      bucketMap.set(key, bucket);
+async function writeRecordsBatchToCloud(list) {
+  if (!isCloudSynced() || !list.length) return;
+  const CHUNK_SIZE = 400;
+  for (let i = 0; i < list.length; i += CHUNK_SIZE) {
+    const chunk = list.slice(i, i + CHUNK_SIZE);
+    const batch = firebaseSdk.writeBatch(firestoreDb);
+    for (const rec of chunk) {
+      const ref = firebaseSdk.doc(firestoreDb, "families", prefs.roomCode, "records", rec.id);
+      batch.set(ref, sanitizeRecordForFirestore(rec));
     }
+    await batch.commit();
+  }
+}
 
-    for (const r of records) {
-      const key = getMonthKeyFromDate(new Date(r.date));
-      const target = bucketMap.get(key);
-      if (target) {
-        target.total += Number(r.amount) || 0;
-        target.count += 1;
+async function deleteRecordsBatchFromCloud(ids) {
+  if (!isCloudSynced() || !ids.length) return;
+  const CHUNK_SIZE = 400;
+  for (let i = 0; i < ids.length; i += CHUNK_SIZE) {
+    const chunk = ids.slice(i, i + CHUNK_SIZE);
+    const batch = firebaseSdk.writeBatch(firestoreDb);
+    for (const id of chunk) {
+      const ref = firebaseSdk.doc(firestoreDb, "families", prefs.roomCode, "records", id);
+      batch.delete(ref);
+    }
+    await batch.commit();
+  }
+}
+
+function checkInviteRoomParam() {
+  try {
+    const url = new URL(window.location.href);
+    const roomParam = url.searchParams.get("room");
+    if (!roomParam) return;
+    const trimmed = roomParam.trim();
+    // 招待パラメータをURLバーから即座に消去して安全に保存
+    url.searchParams.delete("room");
+    window.history.replaceState({}, "", url.pathname + url.search + url.hash);
+
+    if (ROOM_CODE_PATTERN.test(trimmed)) {
+      if (!prefs.roomCode && records.length > 0) {
+        try {
+          localStorage.setItem(LOCAL_BACKUP_KEY, JSON.stringify(records));
+        } catch {
+          // ignore
+        }
       }
-    }
-
-    return buckets;
-  }
-
-  function renderMonthlyChart(currentMonthKey) {
-    const buckets = buildMonthlyBuckets(chartRangeMonths);
-    const maxTotal = Math.max(...buckets.map((b) => b.total), 0);
-
-    if (!selectedChartMonthKey || !buckets.some((b) => b.key === selectedChartMonthKey)) {
-      selectedChartMonthKey = currentMonthKey;
-    }
-
-    const activeBucket = buckets.find((b) => b.key === selectedChartMonthKey) || buckets[buckets.length - 1];
-    const currentTag = activeBucket.key === currentMonthKey ? "（今月）" : "";
-    chartDetailEl.innerHTML = `
-      <span>${activeBucket.year}年${activeBucket.month}月${currentTag}</span>
-      <strong>${formatYen(activeBucket.total)}（${activeBucket.count}件）</strong>
-    `;
-
-    const isDense = chartRangeMonths >= 12;
-    const denseClass = isDense ? " dense" : "";
-    const colsStyle = `grid-template-columns: repeat(${buckets.length}, minmax(0, 1fr));`;
-
-    const barsHtml = buckets
-      .map((b) => {
-        const heightPct = maxTotal > 0 ? Math.max(b.total > 0 ? 8 : 0, Math.round((b.total / maxTotal) * 100)) : 0;
-        const classes = ["chart-col"];
-        if (b.key === currentMonthKey) classes.push("current");
-        if (b.key === selectedChartMonthKey) classes.push("selected");
-        if (b.total === 0) classes.push("zero");
-
-        const valLabel = isDense ? "" : formatCompactYen(b.total);
-        return `
-          <button
-            type="button"
-            class="${classes.join(" ")}"
-            data-month-key="${b.key}"
-            aria-label="${b.year}年${b.month}月 ${formatYen(b.total)} ${b.count}件"
-          >
-            ${valLabel ? `<span class="chart-col-val">${escapeHtml(valLabel)}</span>` : ""}
-            <span class="chart-bar-track">
-              <span class="chart-bar" style="height: ${heightPct}%;"></span>
-            </span>
-          </button>
-        `;
-      })
-      .join("");
-
-    const labelsHtml = buckets
-      .map((b) => {
-        const classes = ["chart-month-label"];
-        if (b.key === currentMonthKey) classes.push("current");
-        if (b.key === selectedChartMonthKey) classes.push("selected");
-        return `<button type="button" class="${classes.join(" ")}" data-month-key="${b.key}">${b.label}</button>`;
-      })
-      .join("");
-
-    monthlyChartEl.innerHTML = `
-      <div class="chart-bars${denseClass}" style="${colsStyle}">${barsHtml}</div>
-      <div class="chart-labels${denseClass}" style="${colsStyle}">${labelsHtml}</div>
-    `;
-  }
-
-  monthlyChartEl.addEventListener("click", (e) => {
-    const target = e.target.closest("[data-month-key]");
-    if (!target) return;
-    selectedChartMonthKey = target.dataset.monthKey;
-    renderMonthlyChart(getCurrentMonthKey());
-  });
-
-  document.querySelectorAll(".range-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const months = Number(btn.dataset.months);
-      if (!months || months === chartRangeMonths) return;
-      chartRangeMonths = months;
-      document.querySelectorAll(".range-btn").forEach((b) => {
-        const active = b === btn;
-        b.classList.toggle("active", active);
-        b.setAttribute("aria-pressed", String(active));
-      });
-      renderMonthlyChart(getCurrentMonthKey());
-    });
-  });
-
-  // --- 履歴描画 ---
-
-  function formatRecordTitle(rec) {
-    const baseLabel = rec.label || "節約記録";
-    if (rec.servings && !baseLabel.includes("人分")) {
-      return `${baseLabel}（${rec.servings}人分）`;
-    }
-    return baseLabel;
-  }
-
-  function renderHistory() {
-    historyListEl.innerHTML = "";
-
-    if (records.length === 0) {
-      historyListEl.innerHTML = `<li class="history-empty">まだ記録がありません。上のボタンから節約を記録しましょう。</li>`;
-      historyMoreWrap.hidden = true;
-      return;
-    }
-
-    const sorted = records
-      .map((rec, idx) => ({ rec, idx, ts: new Date(rec.date).getTime() || 0 }))
-      .sort((a, b) => (b.ts !== a.ts ? b.ts - a.ts : b.idx - a.idx))
-      .map((entry) => entry.rec);
-
-    const visibleList = showAllHistory ? sorted : sorted.slice(0, INITIAL_HISTORY_LIMIT);
-
-    const fragment = document.createDocumentFragment();
-    for (const r of visibleList) {
-      const li = document.createElement("li");
-      li.className = "history-item";
-      const memberHtml = r.member ? `<span class="member-pill">${escapeHtml(r.member)}</span>` : "";
-      li.innerHTML = `
-        <div class="history-meta">
-          <span class="history-title">${escapeHtml(formatRecordTitle(r))}</span>
-          <div class="history-sub-row">
-            <span class="history-date">${escapeHtml(formatDateLabel(r.date))}</span>
-            ${memberHtml}
-          </div>
-        </div>
-        <div class="history-right">
-          <span class="history-amount">+${formatYen(r.amount)}</span>
-          <button type="button" class="del-btn" title="この記録を削除" aria-label="記録を削除" data-id="${escapeHtml(r.id)}">✕</button>
-        </div>
-      `;
-      fragment.appendChild(li);
-    }
-    historyListEl.appendChild(fragment);
-
-    if (sorted.length > INITIAL_HISTORY_LIMIT) {
-      historyMoreWrap.hidden = false;
-      showMoreBtn.textContent = showAllHistory
-        ? `最新${INITIAL_HISTORY_LIMIT}件のみ表示`
-        : `すべての記録を表示（全${sorted.length}件）`;
-    } else {
-      historyMoreWrap.hidden = true;
-    }
-  }
-
-  historyListEl.addEventListener("click", (e) => {
-    const btn = e.target.closest(".del-btn");
-    if (!btn) return;
-    const id = btn.dataset.id;
-    const beforeLen = records.length;
-    records = records.filter((item) => item.id !== id);
-    if (records.length !== beforeLen) {
-      if (lastAddedId === id) lastAddedId = null;
-      saveRecords();
-      showToast("記録を削除しました");
-    }
-  });
-
-  showMoreBtn.addEventListener("click", () => {
-    showAllHistory = !showAllHistory;
-    renderHistory();
-  });
-
-  // --- 記録追加 & Undo ---
-
-  function addRecord(amount, label, type, extra = {}) {
-    const newRecord = {
-      id: generateId(),
-      date: new Date().toISOString(),
-      amount: Math.max(0, Math.round(Number(amount) || 0)),
-      label,
-      type,
-      ...extra
-    };
-    if (prefs.memberName) {
-      newRecord.member = prefs.memberName;
-    }
-    records.push(newRecord);
-    lastAddedId = newRecord.id;
-    selectedChartMonthKey = getCurrentMonthKey();
-    saveRecords({ animateSummary: true });
-    return newRecord;
-  }
-
-  // 1. クイックボタン
-  document.querySelectorAll(".quick-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const amount = Number(btn.dataset.amount);
-      addRecord(amount, `クイック節約（${amount.toLocaleString("ja-JP")}円）`, "button");
-      showToast(`+${formatYen(amount)} を記録しました`);
-    });
-  });
-
-  undoBtn.addEventListener("click", () => {
-    if (records.length === 0) {
-      showToast("取り消す記録がありません");
-      return;
-    }
-
-    let removed = null;
-    if (lastAddedId) {
-      const idx = records.findIndex((item) => item.id === lastAddedId);
-      if (idx !== -1) {
-        [removed] = records.splice(idx, 1);
-      }
-      lastAddedId = null;
-    }
-    if (!removed) {
-      removed = records.pop();
-    }
-
-    saveRecords();
-    showToast(`「${formatRecordTitle(removed)}」を取り消しました`);
-  });
-
-  // 2. 自炊で外食比較（ワンタップ）
-  document.querySelectorAll(".serving-chip").forEach((chip) => {
-    chip.addEventListener("click", () => {
-      prefs.servings = Number(chip.dataset.val);
+      prefs.roomCode = trimmed;
       savePrefs();
-      syncPrefsUI();
-    });
+      showToast("招待リンクから家族ルームを設定しました");
+    }
+  } catch {
+    // ignore
+  }
+}
+
+// --- 自炊プリセットUI更新 ---
+
+function syncPrefsUI() {
+  memberBadgeText.textContent = prefs.memberName ? prefs.memberName : "設定";
+
+  tierPriceLight.textContent = `${formatYen(prefs.tierPrices.light)}/人`;
+  tierPriceStandard.textContent = `${formatYen(prefs.tierPrices.standard)}/人`;
+  tierPriceHearty.textContent = `${formatYen(prefs.tierPrices.hearty)}/人`;
+
+  document.querySelectorAll(".serving-chip").forEach((chip) => {
+    const active = Number(chip.dataset.val) === prefs.servings;
+    chip.classList.toggle("active", active);
+    chip.setAttribute("aria-checked", String(active));
   });
 
   document.querySelectorAll(".tier-chip").forEach((chip) => {
-    chip.addEventListener("click", () => {
-      const tier = chip.dataset.tier;
-      if (!DEFAULT_TIERS[tier]) return;
-      prefs.tier = tier;
-      savePrefs();
-      syncPrefsUI();
-    });
+    const active = chip.dataset.tier === prefs.tier;
+    chip.classList.toggle("active", active);
+    chip.setAttribute("aria-checked", String(active));
   });
 
-  recordCookingBtn.addEventListener("click", () => {
-    const unitPrice = prefs.tierPrices[prefs.tier];
-    const totalSaved = prefs.servings * unitPrice;
-    const tierLabel = DEFAULT_TIERS[prefs.tier].label;
-    addRecord(totalSaved, `自炊・${tierLabel}（${prefs.servings}人分）`, "home_cooking", {
-      servings: prefs.servings,
-      unitPrice
-    });
-    showToast(`自炊 ${prefs.servings}人分（+${formatYen(totalSaved)}）を記録しました`);
-  });
+  const unitPrice = prefs.tierPrices[prefs.tier];
+  const total = prefs.servings * unitPrice;
+  cookingFormulaHint.textContent = `${prefs.servings}人 × ${formatYen(unitPrice)}`;
+  recordCookingBtn.textContent = `自炊を記録する（${prefs.servings}人分・+${formatYen(total)}）`;
+}
 
-  // 3. 自由金額・メモ入力
-  presetTagButtons.forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const tag = btn.dataset.tag || "";
-      const suggested = btn.dataset.suggested || "";
-      customMemoInput.value = tag;
-      if (suggested && !customAmountInput.value) {
-        customAmountInput.value = suggested;
-      }
-      presetTagButtons.forEach((b) => b.classList.toggle("selected", b === btn));
-      customAmountInput.focus();
-    });
-  });
+// --- メイン描画 ---
 
-  customMemoInput.addEventListener("input", () => {
-    const val = customMemoInput.value.trim();
-    presetTagButtons.forEach((b) => b.classList.toggle("selected", b.dataset.tag === val));
-  });
+function render() {
+  const now = new Date();
+  const currentMonthKey = getMonthKeyFromDate(now);
+  monthLabelEl.textContent = `${now.getMonth() + 1}月の節約額`;
 
-  customForm.addEventListener("submit", (e) => {
-    e.preventDefault();
-    const amount = Math.round(toFiniteNumber(customAmountInput.value, NaN));
-    if (!Number.isFinite(amount) || amount <= 0) {
-      showToast("1円以上の金額を入力してください");
-      customAmountInput.focus();
-      return;
+  let total = 0;
+  let monthTotal = 0;
+  let monthCount = 0;
+  const memberTotals = new Map();
+  let hasAnyNamedMember = false;
+
+  for (const r of records) {
+    const amount = Number(r.amount) || 0;
+    total += amount;
+    const recMonthKey = getMonthKeyFromDate(new Date(r.date));
+    if (recMonthKey === currentMonthKey) {
+      monthTotal += amount;
+      monthCount += 1;
     }
-    const memo = customMemoInput.value.trim() || "節約メモ";
-    addRecord(amount, memo, "custom");
-    showToast(`「${memo}」+${formatYen(amount)} を記録しました`);
-    customAmountInput.value = "";
-    customMemoInput.value = "";
-    presetTagButtons.forEach((b) => b.classList.remove("selected"));
+
+    const memberKey = r.member && String(r.member).trim() ? String(r.member).trim() : "未設定";
+    if (memberKey !== "未設定") hasAnyNamedMember = true;
+    memberTotals.set(memberKey, (memberTotals.get(memberKey) || 0) + amount);
+  }
+
+  totalAmountEl.textContent = formatYen(total);
+  monthAmountEl.textContent = formatYen(monthTotal);
+  totalCountEl.textContent = `${records.length.toLocaleString("ja-JP")}件の記録`;
+  monthCountEl.textContent = `今月 ${monthCount.toLocaleString("ja-JP")}件`;
+  undoBtn.disabled = records.length === 0;
+
+  if (hasAnyNamedMember) {
+    const entries = [...memberTotals.entries()].sort((a, b) => b[1] - a[1]);
+    memberBreakdownEl.innerHTML = entries
+      .map(
+        ([name, sum]) =>
+          `<span class="member-stat-chip">${escapeHtml(name)} <strong>${formatYen(sum)}</strong></span>`
+      )
+      .join("");
+    memberBreakdownEl.hidden = false;
+  } else {
+    memberBreakdownEl.hidden = true;
+    memberBreakdownEl.innerHTML = "";
+  }
+
+  renderMonthlyChart(currentMonthKey);
+  renderHistory();
+}
+
+// --- 月別推移グラフ描画 ---
+
+function buildMonthlyBuckets(monthsCount) {
+  const now = new Date();
+  const bucketMap = new Map();
+  const buckets = [];
+
+  for (let i = monthsCount - 1; i >= 0; i -= 1) {
+    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+    const key = getMonthKeyFromDate(d);
+    const bucket = {
+      key,
+      year: d.getFullYear(),
+      month: d.getMonth() + 1,
+      label: `${d.getMonth() + 1}月`,
+      total: 0,
+      count: 0
+    };
+    buckets.push(bucket);
+    bucketMap.set(key, bucket);
+  }
+
+  for (const r of records) {
+    const key = getMonthKeyFromDate(new Date(r.date));
+    const target = bucketMap.get(key);
+    if (target) {
+      target.total += Number(r.amount) || 0;
+      target.count += 1;
+    }
+  }
+
+  return buckets;
+}
+
+function renderMonthlyChart(currentMonthKey) {
+  const buckets = buildMonthlyBuckets(chartRangeMonths);
+  const maxTotal = Math.max(...buckets.map((b) => b.total), 0);
+
+  if (!selectedChartMonthKey || !buckets.some((b) => b.key === selectedChartMonthKey)) {
+    selectedChartMonthKey = currentMonthKey;
+  }
+
+  const activeBucket = buckets.find((b) => b.key === selectedChartMonthKey) || buckets[buckets.length - 1];
+  const currentTag = activeBucket.key === currentMonthKey ? "（今月）" : "";
+  chartDetailEl.innerHTML = `
+    <span>${activeBucket.year}年${activeBucket.month}月${currentTag}</span>
+    <strong>${formatYen(activeBucket.total)}（${activeBucket.count}件）</strong>
+  `;
+
+  const isDense = chartRangeMonths >= 12;
+  const denseClass = isDense ? " dense" : "";
+  const colsStyle = `grid-template-columns: repeat(${buckets.length}, minmax(0, 1fr));`;
+
+  const barsHtml = buckets
+    .map((b) => {
+      const heightPct = maxTotal > 0 ? Math.max(b.total > 0 ? 8 : 0, Math.round((b.total / maxTotal) * 100)) : 0;
+      const classes = ["chart-col"];
+      if (b.key === currentMonthKey) classes.push("current");
+      if (b.key === selectedChartMonthKey) classes.push("selected");
+      if (b.total === 0) classes.push("zero");
+
+      const valLabel = isDense ? "" : formatCompactYen(b.total);
+      return `
+        <button
+          type="button"
+          class="${classes.join(" ")}"
+          data-month-key="${b.key}"
+          aria-label="${b.year}年${b.month}月 ${formatYen(b.total)} ${b.count}件"
+        >
+          ${valLabel ? `<span class="chart-col-val">${escapeHtml(valLabel)}</span>` : ""}
+          <span class="chart-bar-track">
+            <span class="chart-bar" style="height: ${heightPct}%;"></span>
+          </span>
+        </button>
+      `;
+    })
+    .join("");
+
+  const labelsHtml = buckets
+    .map((b) => {
+      const classes = ["chart-month-label"];
+      if (b.key === currentMonthKey) classes.push("current");
+      if (b.key === selectedChartMonthKey) classes.push("selected");
+      return `<button type="button" class="${classes.join(" ")}" data-month-key="${b.key}">${b.label}</button>`;
+    })
+    .join("");
+
+  monthlyChartEl.innerHTML = `
+    <div class="chart-bars${denseClass}" style="${colsStyle}">${barsHtml}</div>
+    <div class="chart-labels${denseClass}" style="${colsStyle}">${labelsHtml}</div>
+  `;
+}
+
+monthlyChartEl.addEventListener("click", (e) => {
+  const target = e.target.closest("[data-month-key]");
+  if (!target) return;
+  selectedChartMonthKey = target.dataset.monthKey;
+  renderMonthlyChart(getCurrentMonthKey());
+});
+
+document.querySelectorAll(".range-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const months = Number(btn.dataset.months);
+    if (!months || months === chartRangeMonths) return;
+    chartRangeMonths = months;
+    document.querySelectorAll(".range-btn").forEach((b) => {
+      const active = b === btn;
+      b.classList.toggle("active", active);
+      b.setAttribute("aria-pressed", String(active));
+    });
+    renderMonthlyChart(getCurrentMonthKey());
+  });
+});
+
+// --- 履歴描画 ---
+
+function formatRecordTitle(rec) {
+  const baseLabel = rec.label || "節約記録";
+  if (rec.servings && !baseLabel.includes("人分")) {
+    return `${baseLabel}（${rec.servings}人分）`;
+  }
+  return baseLabel;
+}
+
+function getSortedRecords() {
+  return records
+    .map((rec, idx) => ({ rec, idx, ts: new Date(rec.date).getTime() || 0 }))
+    .sort((a, b) => (b.ts !== a.ts ? b.ts - a.ts : b.idx - a.idx))
+    .map((entry) => entry.rec);
+}
+
+function renderHistory() {
+  historyListEl.innerHTML = "";
+
+  if (records.length === 0) {
+    historyListEl.innerHTML = `<li class="history-empty">まだ記録がありません。上のボタンから節約を記録しましょう。</li>`;
+    historyMoreWrap.hidden = true;
+    return;
+  }
+
+  const sorted = getSortedRecords();
+  const visibleList = showAllHistory ? sorted : sorted.slice(0, INITIAL_HISTORY_LIMIT);
+
+  const fragment = document.createDocumentFragment();
+  for (const r of visibleList) {
+    const li = document.createElement("li");
+    li.className = "history-item";
+    const memberHtml = r.member ? `<span class="member-pill">${escapeHtml(r.member)}</span>` : "";
+    li.innerHTML = `
+      <div class="history-meta">
+        <span class="history-title">${escapeHtml(formatRecordTitle(r))}</span>
+        <div class="history-sub-row">
+          <span class="history-date">${escapeHtml(formatDateLabel(r.date))}</span>
+          ${memberHtml}
+        </div>
+      </div>
+      <div class="history-right">
+        <span class="history-amount">+${formatYen(r.amount)}</span>
+        <button type="button" class="del-btn" title="この記録を削除" aria-label="記録を削除" data-id="${escapeHtml(r.id)}">✕</button>
+      </div>
+    `;
+    fragment.appendChild(li);
+  }
+  historyListEl.appendChild(fragment);
+
+  if (sorted.length > INITIAL_HISTORY_LIMIT) {
+    historyMoreWrap.hidden = false;
+    showMoreBtn.textContent = showAllHistory
+      ? `最新${INITIAL_HISTORY_LIMIT}件のみ表示`
+      : `すべての記録を表示（全${sorted.length}件）`;
+  } else {
+    historyMoreWrap.hidden = true;
+  }
+}
+
+async function deleteRecordById(id) {
+  const target = records.find((item) => item.id === id);
+  if (!target) return null;
+
+  records = records.filter((item) => item.id !== id);
+  if (lastAddedId === id) lastAddedId = null;
+  saveLocalRecords();
+
+  if (isCloudSynced()) {
+    try {
+      const ref = firebaseSdk.doc(firestoreDb, "families", prefs.roomCode, "records", id);
+      await firebaseSdk.deleteDoc(ref);
+    } catch (err) {
+      console.error("Failed to delete record from Firestore:", err);
+      showToast("クラウド削除の同期に失敗しました");
+    }
+  }
+  return target;
+}
+
+historyListEl.addEventListener("click", async (e) => {
+  const btn = e.target.closest(".del-btn");
+  if (!btn) return;
+  const removed = await deleteRecordById(btn.dataset.id);
+  if (removed) showToast("記録を削除しました");
+});
+
+showMoreBtn.addEventListener("click", () => {
+  showAllHistory = !showAllHistory;
+  renderHistory();
+});
+
+// --- 記録追加 & Undo ---
+
+async function addRecord(amount, label, type, extra = {}) {
+  const newRecord = sanitizeRecordForFirestore({
+    id: generateId(),
+    date: new Date().toISOString(),
+    amount: Math.max(0, Math.round(Number(amount) || 0)),
+    label,
+    type,
+    ...extra,
+    ...(prefs.memberName ? { member: prefs.memberName } : {})
   });
 
-  // --- 設定モーダル ---
+  records.push(newRecord);
+  lastAddedId = newRecord.id;
+  selectedChartMonthKey = getCurrentMonthKey();
+  saveLocalRecords({ animateSummary: true });
 
-  function openSettingsModal() {
-    memberNameInput.value = prefs.memberName;
-    settingLightInput.value = String(prefs.tierPrices.light);
-    settingStandardInput.value = String(prefs.tierPrices.standard);
-    settingHeartyInput.value = String(prefs.tierPrices.hearty);
-    settingsModal.hidden = false;
+  if (isCloudSynced()) {
+    try {
+      const ref = firebaseSdk.doc(firestoreDb, "families", prefs.roomCode, "records", newRecord.id);
+      await firebaseSdk.setDoc(ref, newRecord);
+    } catch (err) {
+      console.error("Failed to write record to Firestore:", err);
+      showToast("クラウド同期に失敗しました（通信状況を確認してください）");
+    }
   }
 
-  function closeSettingsModal() {
-    settingsModal.hidden = true;
+  return newRecord;
+}
+
+// 1. クイックボタン
+document.querySelectorAll(".quick-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const amount = Number(btn.dataset.amount);
+    addRecord(amount, `クイック節約（${amount.toLocaleString("ja-JP")}円）`, "button");
+    showToast(`+${formatYen(amount)} を記録しました`);
+  });
+});
+
+undoBtn.addEventListener("click", async () => {
+  if (records.length === 0) {
+    showToast("取り消す記録がありません");
+    return;
   }
 
-  document.getElementById("openSettingsBtn").addEventListener("click", openSettingsModal);
-  document.getElementById("closeSettingsBtn").addEventListener("click", closeSettingsModal);
+  let targetId = lastAddedId && records.some((r) => r.id === lastAddedId) ? lastAddedId : null;
+  if (!targetId) {
+    const sorted = getSortedRecords();
+    targetId = sorted[0]?.id || null;
+  }
+  if (!targetId) return;
 
-  document.getElementById("saveSettingsBtn").addEventListener("click", () => {
-    prefs.memberName = memberNameInput.value.trim().slice(0, 16);
-    prefs.tierPrices.light = normalizePositiveInt(settingLightInput.value, DEFAULT_TIERS.light.price);
-    prefs.tierPrices.standard = normalizePositiveInt(settingStandardInput.value, DEFAULT_TIERS.standard.price);
-    prefs.tierPrices.hearty = normalizePositiveInt(settingHeartyInput.value, DEFAULT_TIERS.hearty.price);
+  const removed = await deleteRecordById(targetId);
+  if (removed) {
+    showToast(`「${formatRecordTitle(removed)}」を取り消しました`);
+  }
+});
+
+// 2. 自炊で外食比較（ワンタップ）
+document.querySelectorAll(".serving-chip").forEach((chip) => {
+  chip.addEventListener("click", () => {
+    prefs.servings = Number(chip.dataset.val);
     savePrefs();
     syncPrefsUI();
-    closeSettingsModal();
-    showToast("設定を保存しました");
   });
+});
 
-  settingsModal.addEventListener("click", (e) => {
-    if (e.target === settingsModal) closeSettingsModal();
+document.querySelectorAll(".tier-chip").forEach((chip) => {
+  chip.addEventListener("click", () => {
+    const tier = chip.dataset.tier;
+    if (!DEFAULT_TIERS[tier]) return;
+    prefs.tier = tier;
+    savePrefs();
+    syncPrefsUI();
   });
+});
 
-  // --- JSON エクスポート & インポート（家族共有・復元） ---
-
-  document.getElementById("exportBtn").addEventListener("click", () => {
-    const blob = new Blob([JSON.stringify(records, null, 2)], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    const safeMember = prefs.memberName ? `-${prefs.memberName.replace(/[\\/:*?"<>|\s]+/g, "_")}` : "";
-    a.href = url;
-    a.download = `saving-records-${getCurrentMonthKey()}${safeMember}.json`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-    showToast(`${records.length}件の記録を書き出しました`);
+recordCookingBtn.addEventListener("click", () => {
+  const unitPrice = prefs.tierPrices[prefs.tier];
+  const totalSaved = prefs.servings * unitPrice;
+  const tierLabel = DEFAULT_TIERS[prefs.tier].label;
+  addRecord(totalSaved, `自炊・${tierLabel}（${prefs.servings}人分）`, "home_cooking", {
+    servings: prefs.servings,
+    unitPrice
   });
+  showToast(`自炊 ${prefs.servings}人分（+${formatYen(totalSaved)}）を記録しました`);
+});
 
-  function normalizeImportedRecords(parsed) {
-    const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.records) ? parsed.records : null;
-    if (!list) return null;
+// 3. 自由金額・メモ入力
+presetTagButtons.forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const tag = btn.dataset.tag || "";
+    const suggested = btn.dataset.suggested || "";
+    customMemoInput.value = tag;
+    if (suggested && !customAmountInput.value) {
+      customAmountInput.value = suggested;
+    }
+    presetTagButtons.forEach((b) => b.classList.toggle("selected", b === btn));
+    customAmountInput.focus();
+  });
+});
 
-    const normalized = [];
-    for (const item of list) {
-      if (!item || typeof item !== "object") continue;
-      const amount = toFiniteNumber(item.amount, NaN);
-      if (!Number.isFinite(amount) || amount < 0) continue;
+customMemoInput.addEventListener("input", () => {
+  const val = customMemoInput.value.trim();
+  presetTagButtons.forEach((b) => b.classList.toggle("selected", b.dataset.tag === val));
+});
 
-      const parsedDate = item.date ? new Date(item.date) : null;
-      if (!parsedDate || Number.isNaN(parsedDate.getTime())) continue;
+customForm.addEventListener("submit", (e) => {
+  e.preventDefault();
+  const amount = Math.round(toFiniteNumber(customAmountInput.value, NaN));
+  if (!Number.isFinite(amount) || amount <= 0) {
+    showToast("1円以上の金額を入力してください");
+    customAmountInput.focus();
+    return;
+  }
+  const memo = customMemoInput.value.trim() || "節約メモ";
+  addRecord(amount, memo, "custom");
+  showToast(`「${memo}」+${formatYen(amount)} を記録しました`);
+  customAmountInput.value = "";
+  customMemoInput.value = "";
+  presetTagButtons.forEach((b) => b.classList.remove("selected"));
+});
 
-      const rec = {
+// --- 家族リアルタイム共有モーダル ---
+
+function openSyncModal() {
+  roomCodeInput.value = prefs.roomCode || "";
+  updateSyncUI();
+  syncModal.hidden = false;
+}
+
+function closeSyncModal() {
+  syncModal.hidden = true;
+}
+
+document.getElementById("openSyncBtn").addEventListener("click", openSyncModal);
+document.getElementById("closeSyncBtn").addEventListener("click", closeSyncModal);
+
+generateRoomBtn.addEventListener("click", () => {
+  roomCodeInput.value = generateRoomCode();
+});
+
+connectRoomBtn.addEventListener("click", async () => {
+  const ok = await connectToFamilyRoom(roomCodeInput.value);
+  if (ok) {
+    closeSyncModal();
+  }
+});
+
+copyInviteBtn.addEventListener("click", async () => {
+  if (!prefs.roomCode) return;
+  const inviteUrl = `${window.location.origin}${window.location.pathname}?room=${encodeURIComponent(prefs.roomCode)}`;
+  try {
+    if (navigator.share) {
+      await navigator.share({
+        title: "節約レコーダー 家族共有リンク",
+        text: "このリンクを開くと家族の節約レコーダーに自動接続できます",
+        url: inviteUrl
+      });
+      return;
+    }
+  } catch {
+    // ユーザーキャンセルまたは非対応時はクリップボードへフォールバック
+  }
+
+  try {
+    await navigator.clipboard.writeText(inviteUrl);
+    showToast("招待リンクをコピーしました（家族LINE等に貼り付けてください）");
+  } catch {
+    window.prompt("この招待リンクをコピーして家族に送ってください:", inviteUrl);
+  }
+});
+
+uploadLocalBtn.addEventListener("click", async () => {
+  if (!isCloudSynced()) return;
+  const localBackup = loadRecordsFromKey(LOCAL_BACKUP_KEY);
+  if (localBackup.length === 0) {
+    uploadLocalBtn.hidden = true;
+    return;
+  }
+
+  const existingIds = new Set(records.map((r) => r.id));
+  const toUpload = localBackup.filter((r) => !existingIds.has(r.id));
+  try {
+    if (toUpload.length > 0) {
+      await writeRecordsBatchToCloud(toUpload);
+      showToast(`${toUpload.length}件のローカル記録を家族ルームへ追加しました`);
+    } else {
+      showToast("すでにすべて家族ルームに同期済みでした");
+    }
+    localStorage.removeItem(LOCAL_BACKUP_KEY);
+    updateSyncUI();
+  } catch (err) {
+    console.error("Failed to upload local backup:", err);
+    showToast("追加同期に失敗しました");
+  }
+});
+
+disconnectRoomBtn.addEventListener("click", disconnectFamilyRoom);
+
+syncModal.addEventListener("click", (e) => {
+  if (e.target === syncModal) closeSyncModal();
+});
+
+// --- 設定モーダル ---
+
+function openSettingsModal() {
+  memberNameInput.value = prefs.memberName;
+  settingLightInput.value = String(prefs.tierPrices.light);
+  settingStandardInput.value = String(prefs.tierPrices.standard);
+  settingHeartyInput.value = String(prefs.tierPrices.hearty);
+  settingsModal.hidden = false;
+}
+
+function closeSettingsModal() {
+  settingsModal.hidden = true;
+}
+
+document.getElementById("openSettingsBtn").addEventListener("click", openSettingsModal);
+document.getElementById("closeSettingsBtn").addEventListener("click", closeSettingsModal);
+
+document.getElementById("saveSettingsBtn").addEventListener("click", () => {
+  prefs.memberName = memberNameInput.value.trim().slice(0, 16);
+  prefs.tierPrices.light = normalizePositiveInt(settingLightInput.value, DEFAULT_TIERS.light.price);
+  prefs.tierPrices.standard = normalizePositiveInt(settingStandardInput.value, DEFAULT_TIERS.standard.price);
+  prefs.tierPrices.hearty = normalizePositiveInt(settingHeartyInput.value, DEFAULT_TIERS.hearty.price);
+  savePrefs();
+  syncPrefsUI();
+  closeSettingsModal();
+  showToast("設定を保存しました");
+});
+
+settingsModal.addEventListener("click", (e) => {
+  if (e.target === settingsModal) closeSettingsModal();
+});
+
+// --- JSON エクスポート & インポート（バックアップ・復元） ---
+
+document.getElementById("exportBtn").addEventListener("click", () => {
+  const blob = new Blob([JSON.stringify(records, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  const safeMember = prefs.memberName ? `-${prefs.memberName.replace(/[\\/:*?"<>|\s]+/g, "_")}` : "";
+  a.href = url;
+  a.download = `saving-records-${getCurrentMonthKey()}${safeMember}.json`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+  showToast(`${records.length}件の記録を書き出しました`);
+});
+
+function normalizeImportedRecords(parsed) {
+  const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.records) ? parsed.records : null;
+  if (!list) return null;
+
+  const normalized = [];
+  for (const item of list) {
+    if (!item || typeof item !== "object") continue;
+    const amount = toFiniteNumber(item.amount, NaN);
+    if (!Number.isFinite(amount) || amount < 0) continue;
+
+    const parsedDate = item.date ? new Date(item.date) : null;
+    if (!parsedDate || Number.isNaN(parsedDate.getTime())) continue;
+
+    normalized.push(
+      sanitizeRecordForFirestore({
         id: item.id ? String(item.id) : generateId(),
         date: parsedDate.toISOString(),
         amount: Math.round(amount),
         label: item.label ? String(item.label) : "節約記録",
-        type: item.type ? String(item.type) : "imported"
-      };
-      if (Number.isInteger(Number(item.servings)) && Number(item.servings) > 0) {
-        rec.servings = Number(item.servings);
-      }
-      if (typeof item.member === "string" && item.member.trim()) {
-        rec.member = item.member.trim().slice(0, 16);
-      }
-      normalized.push(rec);
-    }
-
-    return normalized;
+        type: item.type ? String(item.type) : "imported",
+        ...(item.servings ? { servings: Number(item.servings) } : {}),
+        ...(item.member ? { member: String(item.member) } : {})
+      })
+    );
   }
 
-  function closeImportModal() {
-    importModal.hidden = true;
-    pendingImportRecords = null;
+  return normalized;
+}
+
+function closeImportModal() {
+  importModal.hidden = true;
+  pendingImportRecords = null;
+}
+
+document.getElementById("importBtn").addEventListener("click", () => {
+  importFileInput.click();
+});
+
+importFileInput.addEventListener("change", (e) => {
+  const file = e.target.files[0];
+  e.target.value = "";
+  if (!file) return;
+
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      const parsed = JSON.parse(String(reader.result || ""));
+      const normalized = normalizeImportedRecords(parsed);
+      if (!normalized || normalized.length === 0) {
+        showToast("読み込める有効な節約データが見つかりませんでした");
+        return;
+      }
+      pendingImportRecords = normalized;
+      const importTotal = normalized.reduce((sum, r) => sum + r.amount, 0);
+      importSummaryText.textContent =
+        `${normalized.length}件（合計 ${formatYen(importTotal)}）の記録を読み込みました。取り込み方法を選んでください。`;
+      importModal.hidden = false;
+    } catch (err) {
+      console.error(err);
+      showToast("JSONファイルの形式が正しくありません");
+    }
+  };
+  reader.onerror = () => {
+    showToast("ファイルの読み込みに失敗しました");
+  };
+  reader.readAsText(file);
+});
+
+document.getElementById("importMergeBtn").addEventListener("click", async () => {
+  if (!pendingImportRecords) return;
+  const existingIds = new Set(records.map((r) => r.id));
+  const toAdd = pendingImportRecords.filter((r) => !existingIds.has(r.id));
+  closeImportModal();
+
+  if (toAdd.length === 0) {
+    showToast("すべて登録済みの記録でした");
+    return;
   }
 
-  document.getElementById("importBtn").addEventListener("click", () => {
-    importFileInput.click();
-  });
+  records = [...records, ...toAdd];
+  lastAddedId = null;
+  saveLocalRecords({ animateSummary: true });
 
-  importFileInput.addEventListener("change", (e) => {
-    const file = e.target.files[0];
-    e.target.value = "";
-    if (!file) return;
-
-    const reader = new FileReader();
-    reader.onload = () => {
-      try {
-        const parsed = JSON.parse(String(reader.result || ""));
-        const normalized = normalizeImportedRecords(parsed);
-        if (!normalized || normalized.length === 0) {
-          showToast("読み込める有効な節約データが見つかりませんでした");
-          return;
-        }
-        pendingImportRecords = normalized;
-        const importTotal = normalized.reduce((sum, r) => sum + r.amount, 0);
-        importSummaryText.textContent =
-          `${normalized.length}件（合計 ${formatYen(importTotal)}）の記録を読み込みました。取り込み方法を選んでください。`;
-        importModal.hidden = false;
-      } catch (err) {
-        console.error(err);
-        showToast("JSONファイルの形式が正しくありません");
-      }
-    };
-    reader.onerror = () => {
-      showToast("ファイルの読み込みに失敗しました");
-    };
-    reader.readAsText(file);
-  });
-
-  document.getElementById("importMergeBtn").addEventListener("click", () => {
-    if (!pendingImportRecords) return;
-    const existingIds = new Set(records.map((r) => r.id));
-    const toAdd = pendingImportRecords.filter((r) => !existingIds.has(r.id));
-    records = [...records, ...toAdd];
-    lastAddedId = null;
-    closeImportModal();
-    saveRecords({ animateSummary: toAdd.length > 0 });
-    showToast(toAdd.length > 0 ? `${toAdd.length}件の記録を追加しました` : "すべて登録済みの記録でした");
-  });
-
-  document.getElementById("importReplaceBtn").addEventListener("click", () => {
-    if (!pendingImportRecords) return;
-    const count = pendingImportRecords.length;
-    records = [...pendingImportRecords];
-    lastAddedId = null;
-    closeImportModal();
-    saveRecords({ animateSummary: true });
-    showToast(`${count}件の記録で置き換えました`);
-  });
-
-  document.getElementById("cancelImportBtn").addEventListener("click", closeImportModal);
-  importModal.addEventListener("click", (e) => {
-    if (e.target === importModal) closeImportModal();
-  });
-
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") {
-      if (!settingsModal.hidden) closeSettingsModal();
-      if (!importModal.hidden) closeImportModal();
+  if (isCloudSynced()) {
+    try {
+      await writeRecordsBatchToCloud(toAdd);
+    } catch (err) {
+      console.error("Failed to merge imported records to Firestore:", err);
+      showToast("クラウドへの反映に失敗しました");
+      return;
     }
-  });
+  }
+  showToast(`${toAdd.length}件の記録を追加しました`);
+});
 
-  // --- PWA: Service Worker 登録 & インストールプロンプト ---
+document.getElementById("importReplaceBtn").addEventListener("click", async () => {
+  if (!pendingImportRecords) return;
+  const imported = [...pendingImportRecords];
+  const importedIds = new Set(imported.map((r) => r.id));
+  const removedIds = records.filter((r) => !importedIds.has(r.id)).map((r) => r.id);
+  closeImportModal();
 
-  if ("serviceWorker" in navigator) {
-    window.addEventListener("load", () => {
-      navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" }).catch((err) => {
-        console.warn("Service Worker registration skipped/failed:", err);
-      });
+  records = imported;
+  lastAddedId = null;
+  saveLocalRecords({ animateSummary: true });
+
+  if (isCloudSynced()) {
+    try {
+      await deleteRecordsBatchFromCloud(removedIds);
+      await writeRecordsBatchToCloud(imported);
+    } catch (err) {
+      console.error("Failed to replace records in Firestore:", err);
+      showToast("クラウドの置き換え同期に失敗しました");
+      return;
+    }
+  }
+  showToast(`${imported.length}件の記録で置き換えました`);
+});
+
+document.getElementById("cancelImportBtn").addEventListener("click", closeImportModal);
+importModal.addEventListener("click", (e) => {
+  if (e.target === importModal) closeImportModal();
+});
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    if (!syncModal.hidden) closeSyncModal();
+    if (!settingsModal.hidden) closeSettingsModal();
+    if (!importModal.hidden) closeImportModal();
+  }
+});
+
+// --- PWA: Service Worker 登録 & インストールプロンプト ---
+
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" }).catch((err) => {
+      console.warn("Service Worker registration skipped/failed:", err);
     });
+  });
+}
+
+window.addEventListener("beforeinstallprompt", (e) => {
+  e.preventDefault();
+  deferredInstallPrompt = e;
+  installAppBtn.hidden = false;
+});
+
+installAppBtn.addEventListener("click", async () => {
+  if (!deferredInstallPrompt) return;
+  deferredInstallPrompt.prompt();
+  const choice = await deferredInstallPrompt.userChoice;
+  deferredInstallPrompt = null;
+  installAppBtn.hidden = true;
+  if (choice.outcome === "accepted") {
+    showToast("ホーム画面に追加されました");
   }
+});
 
-  window.addEventListener("beforeinstallprompt", (e) => {
-    e.preventDefault();
-    deferredInstallPrompt = e;
-    installAppBtn.hidden = false;
-  });
+window.addEventListener("appinstalled", () => {
+  deferredInstallPrompt = null;
+  installAppBtn.hidden = true;
+});
 
-  installAppBtn.addEventListener("click", async () => {
-    if (!deferredInstallPrompt) return;
-    deferredInstallPrompt.prompt();
-    const choice = await deferredInstallPrompt.userChoice;
-    deferredInstallPrompt = null;
-    installAppBtn.hidden = true;
-    if (choice.outcome === "accepted") {
-      showToast("ホーム画面に追加されました");
-    }
-  });
+// --- 初期起動 ---
+checkInviteRoomParam();
+syncPrefsUI();
+render();
 
-  window.addEventListener("appinstalled", () => {
-    deferredInstallPrompt = null;
-    installAppBtn.hidden = true;
-  });
-
-  // --- 初期描画 ---
-  syncPrefsUI();
-  render();
-})();
+if (!hasValidFirebaseConfig()) {
+  syncState = "unconfigured";
+  updateSyncUI();
+} else if (prefs.roomCode) {
+  connectToFamilyRoom(prefs.roomCode, { backupExistingLocal: false });
+} else {
+  syncState = "local";
+  updateSyncUI();
+}
