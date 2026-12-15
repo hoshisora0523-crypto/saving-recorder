@@ -1,4 +1,4 @@
-const CACHE_NAME = "saving-recorder-v3";
+const CACHE_NAME = "saving-recorder-v4";
 const CORE_ASSETS = [
   "./",
   "./index.html",
@@ -13,16 +13,28 @@ const OPTIONAL_ASSETS = [
   "./icons/apple-touch-icon.png"
 ];
 
+async function fetchFresh(request) {
+  return fetch(request, { cache: "no-cache" });
+}
+
 self.addEventListener("install", (event) => {
   event.waitUntil(
     caches
       .open(CACHE_NAME)
       .then(async (cache) => {
-        await cache.addAll(CORE_ASSETS);
+        await Promise.all(
+          CORE_ASSETS.map(async (asset) => {
+            const res = await fetchFresh(asset);
+            if (!res || !res.ok) {
+              throw new Error(`Failed to precache ${asset}`);
+            }
+            await cache.put(asset, res);
+          })
+        );
         // アイコン類は個別キャッシュし、万一未配置でも Service Worker の登録全体を失敗させない
         await Promise.allSettled(
           OPTIONAL_ASSETS.map(async (asset) => {
-            const res = await fetch(asset);
+            const res = await fetchFresh(asset);
             if (res && res.ok) {
               await cache.put(asset, res);
             }
@@ -47,16 +59,15 @@ self.addEventListener("activate", (event) => {
 self.addEventListener("fetch", (event) => {
   const { request } = event;
 
-  // POST や Gemini API などの外部通信は常にネットワーク直結（キャッシュしない）
   if (request.method !== "GET") return;
 
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
 
-  // ナビゲーション（HTML）はネットワーク優先でオフライン時にキャッシュへフォールバック
+  // HTML ナビゲーションは毎回サーバーへ更新確認（ETag照合）し、オフライン時はキャッシュを返す
   if (request.mode === "navigate") {
     event.respondWith(
-      fetch(request)
+      fetchFresh(request)
         .then((response) => {
           if (response && response.ok) {
             const copy = response.clone();
@@ -69,7 +80,29 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // 静的アセットは Stale-While-Revalidate
+  // CSS / JS / manifest もオンライン時はサーバーへ更新確認して即時反映させる
+  const isCodeAsset =
+    request.destination === "style" ||
+    request.destination === "script" ||
+    request.destination === "manifest" ||
+    /\.(?:css|js|json)$/i.test(url.pathname);
+
+  if (isCodeAsset) {
+    event.respondWith(
+      fetchFresh(request)
+        .then((response) => {
+          if (response && response.ok && response.type === "basic") {
+            const copy = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+          }
+          return response;
+        })
+        .catch(() => caches.match(request))
+    );
+    return;
+  }
+
+  // 画像・アイコン等はキャッシュ優先＋バックグラウンド更新
   event.respondWith(
     caches.match(request).then((cached) => {
       const fetchPromise = fetch(request)
