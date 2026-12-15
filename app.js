@@ -11,9 +11,17 @@ const DEFAULT_TIERS = {
   hearty: { label: "しっかり・夜", price: 900 }
 };
 
+const DEFAULT_PRESET_TAGS = [
+  { id: "preset-bento", label: "お弁当", amount: 600 },
+  { id: "preset-bottle", label: "マイボトル", amount: 150 },
+  { id: "preset-konbini", label: "コンビニ我慢", amount: 300 },
+  { id: "preset-sale", label: "特売・割引", amount: null }
+];
+
 let records = loadRecordsFromKey(STORAGE_KEY);
 let prefs = loadPrefs();
 let lastAddedId = null;
+let lastAutoFilledAmount = "";
 let chartRangeMonths = 6;
 let selectedChartMonthKey = null;
 let showAllHistory = false;
@@ -53,7 +61,14 @@ const recordCookingBtn = document.getElementById("recordCookingBtn");
 const customForm = document.getElementById("customForm");
 const customAmountInput = document.getElementById("customAmountInput");
 const customMemoInput = document.getElementById("customMemoInput");
-const presetTagButtons = document.querySelectorAll(".tag-chip");
+const presetTagsEl = document.getElementById("presetTags");
+
+const presetsModal = document.getElementById("presetsModal");
+const addPresetForm = document.getElementById("addPresetForm");
+const newPresetLabelInput = document.getElementById("newPresetLabelInput");
+const newPresetAmountInput = document.getElementById("newPresetAmountInput");
+const presetManageList = document.getElementById("presetManageList");
+const resetPresetsBtn = document.getElementById("resetPresetsBtn");
 
 const chartDetailEl = document.getElementById("chartDetail");
 const monthlyChartEl = document.getElementById("monthlyChart");
@@ -100,12 +115,39 @@ function loadRecordsFromKey(key) {
   }
 }
 
+function cloneDefaultPresetTags() {
+  return DEFAULT_PRESET_TAGS.map((item) => ({ ...item }));
+}
+
+function normalizePresetTags(list) {
+  if (!Array.isArray(list)) return cloneDefaultPresetTags();
+  const seen = new Set();
+  const out = [];
+  for (const item of list) {
+    if (!item || typeof item !== "object") continue;
+    const label = String(item.label || "").trim().slice(0, 24);
+    if (!label || seen.has(label)) continue;
+    seen.add(label);
+    const num = Number(item.amount);
+    const amount = item.amount !== null && item.amount !== "" && Number.isFinite(num) && num > 0
+      ? Math.round(num)
+      : null;
+    out.push({
+      id: item.id ? String(item.id) : `preset-${out.length}-${Date.now()}`,
+      label,
+      amount
+    });
+  }
+  return out;
+}
+
 function loadPrefs() {
   const defaults = {
     servings: 1,
     tier: "standard",
     memberName: "",
     roomCode: "",
+    presetTags: cloneDefaultPresetTags(),
     tierPrices: {
       light: DEFAULT_TIERS.light.price,
       standard: DEFAULT_TIERS.standard.price,
@@ -126,12 +168,16 @@ function loadPrefs() {
       typeof parsed.roomCode === "string" && ROOM_CODE_PATTERN.test(parsed.roomCode.trim())
         ? parsed.roomCode.trim()
         : "";
+    const presetTags = Array.isArray(parsed.presetTags)
+      ? normalizePresetTags(parsed.presetTags)
+      : cloneDefaultPresetTags();
     const tp = parsed.tierPrices || {};
     return {
       servings,
       tier,
       memberName,
       roomCode,
+      presetTags,
       tierPrices: {
         light: normalizePositiveInt(tp.light, DEFAULT_TIERS.light.price),
         standard: normalizePositiveInt(tp.standard, DEFAULT_TIERS.standard.price),
@@ -926,24 +972,91 @@ recordCookingBtn.addEventListener("click", () => {
   showToast(`自炊 ${prefs.servings}人分（+${formatYen(totalSaved)}）を記録しました`);
 });
 
-// 3. 自由金額・メモ入力
-presetTagButtons.forEach((btn) => {
-  btn.addEventListener("click", () => {
-    const tag = btn.dataset.tag || "";
-    const suggested = btn.dataset.suggested || "";
-    customMemoInput.value = tag;
-    if (suggested && !customAmountInput.value) {
-      customAmountInput.value = suggested;
-    }
-    presetTagButtons.forEach((b) => b.classList.toggle("selected", b === btn));
-    customAmountInput.focus();
+// 3. 自由金額・メモ入力 & よく使う項目の追加・管理
+function updateSelectedPresetHighlight() {
+  const val = customMemoInput.value.trim();
+  presetTagsEl.querySelectorAll(".tag-chip[data-tag]").forEach((b) => {
+    b.classList.toggle("selected", b.dataset.tag === val);
   });
+}
+
+function renderPresetTags() {
+  const chipsHtml = prefs.presetTags
+    .map((item) => {
+      const priceHtml = item.amount ? `<span class="tag-price">${formatYen(item.amount)}</span>` : "";
+      const suggestedAttr = item.amount ? String(item.amount) : "";
+      return `<button type="button" class="tag-chip" data-tag="${escapeHtml(item.label)}" data-suggested="${suggestedAttr}"><span>${escapeHtml(item.label)}</span>${priceHtml}</button>`;
+    })
+    .join("");
+
+  presetTagsEl.innerHTML = `${chipsHtml}<button type="button" class="tag-chip add-tag-chip" id="inlineAddPresetBtn" aria-label="新しい項目を追加">＋ 追加</button>`;
+  updateSelectedPresetHighlight();
+}
+
+function renderPresetManageList() {
+  if (prefs.presetTags.length === 0) {
+    presetManageList.innerHTML = `<li class="history-empty">登録されている項目がありません</li>`;
+    return;
+  }
+
+  presetManageList.innerHTML = prefs.presetTags
+    .map((item) => {
+      const priceText = item.amount ? `目安 ${formatYen(item.amount)}` : "金額なし";
+      return `
+        <li class="preset-manage-item">
+          <div class="preset-manage-info">
+            <span class="preset-manage-name">${escapeHtml(item.label)}</span>
+            <span class="preset-manage-price">${escapeHtml(priceText)}</span>
+          </div>
+          <button type="button" class="del-btn" data-preset-id="${escapeHtml(item.id)}" aria-label="${escapeHtml(item.label)}を削除" title="削除">✕</button>
+        </li>
+      `;
+    })
+    .join("");
+}
+
+function openPresetsModal() {
+  newPresetLabelInput.value = "";
+  newPresetAmountInput.value = "";
+  renderPresetManageList();
+  presetsModal.hidden = false;
+  newPresetLabelInput.focus();
+}
+
+function closePresetsModal() {
+  presetsModal.hidden = true;
+}
+
+presetTagsEl.addEventListener("click", (e) => {
+  const addBtn = e.target.closest("#inlineAddPresetBtn");
+  if (addBtn) {
+    openPresetsModal();
+    return;
+  }
+
+  const chip = e.target.closest(".tag-chip[data-tag]");
+  if (!chip) return;
+  const tag = chip.dataset.tag || "";
+  const suggested = chip.dataset.suggested || "";
+  customMemoInput.value = tag;
+
+  const currentVal = customAmountInput.value.trim();
+  if (!currentVal || currentVal === lastAutoFilledAmount) {
+    customAmountInput.value = suggested;
+    lastAutoFilledAmount = suggested;
+  }
+
+  updateSelectedPresetHighlight();
+  customAmountInput.focus();
 });
 
-customMemoInput.addEventListener("input", () => {
-  const val = customMemoInput.value.trim();
-  presetTagButtons.forEach((b) => b.classList.toggle("selected", b.dataset.tag === val));
+customAmountInput.addEventListener("input", () => {
+  if (customAmountInput.value.trim() !== lastAutoFilledAmount) {
+    lastAutoFilledAmount = "";
+  }
 });
+
+customMemoInput.addEventListener("input", updateSelectedPresetHighlight);
 
 customForm.addEventListener("submit", (e) => {
   e.preventDefault();
@@ -958,7 +1071,79 @@ customForm.addEventListener("submit", (e) => {
   showToast(`「${memo}」+${formatYen(amount)} を記録しました`);
   customAmountInput.value = "";
   customMemoInput.value = "";
-  presetTagButtons.forEach((b) => b.classList.remove("selected"));
+  lastAutoFilledAmount = "";
+  updateSelectedPresetHighlight();
+});
+
+document.getElementById("openPresetsBtn").addEventListener("click", openPresetsModal);
+document.getElementById("closePresetsBtn").addEventListener("click", closePresetsModal);
+
+addPresetForm.addEventListener("submit", (e) => {
+  e.preventDefault();
+  const label = newPresetLabelInput.value.trim().slice(0, 24);
+  if (!label) {
+    showToast("項目名を入力してください");
+    newPresetLabelInput.focus();
+    return;
+  }
+
+  const rawAmount = newPresetAmountInput.value.trim();
+  let amount = null;
+  if (rawAmount !== "") {
+    const parsed = Math.round(toFiniteNumber(rawAmount, NaN));
+    if (!Number.isFinite(parsed) || parsed < 0) {
+      showToast("目安金額は0以上の数値で入力してください");
+      newPresetAmountInput.focus();
+      return;
+    }
+    amount = parsed > 0 ? parsed : null;
+  }
+
+  const existing = prefs.presetTags.find((item) => item.label === label);
+  if (existing) {
+    existing.amount = amount;
+    showToast(`「${label}」の目安金額を更新しました`);
+  } else {
+    prefs.presetTags.push({
+      id: `preset-${generateId()}`,
+      label,
+      amount
+    });
+    showToast(`項目「${label}」を追加しました`);
+  }
+
+  savePrefs();
+  renderPresetTags();
+  renderPresetManageList();
+  newPresetLabelInput.value = "";
+  newPresetAmountInput.value = "";
+  newPresetLabelInput.focus();
+});
+
+presetManageList.addEventListener("click", (e) => {
+  const btn = e.target.closest(".del-btn[data-preset-id]");
+  if (!btn) return;
+  const id = btn.dataset.presetId;
+  const target = prefs.presetTags.find((item) => item.id === id);
+  if (!target) return;
+
+  prefs.presetTags = prefs.presetTags.filter((item) => item.id !== id);
+  savePrefs();
+  renderPresetTags();
+  renderPresetManageList();
+  showToast(`項目「${target.label}」を削除しました`);
+});
+
+resetPresetsBtn.addEventListener("click", () => {
+  prefs.presetTags = cloneDefaultPresetTags();
+  savePrefs();
+  renderPresetTags();
+  renderPresetManageList();
+  showToast("初期項目に戻しました");
+});
+
+presetsModal.addEventListener("click", (e) => {
+  if (e.target === presetsModal) closePresetsModal();
 });
 
 // --- 家族リアルタイム共有モーダル ---
@@ -1216,6 +1401,7 @@ importModal.addEventListener("click", (e) => {
 
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
+    if (!presetsModal.hidden) closePresetsModal();
     if (!syncModal.hidden) closeSyncModal();
     if (!settingsModal.hidden) closeSettingsModal();
     if (!importModal.hidden) closeImportModal();
@@ -1257,6 +1443,7 @@ window.addEventListener("appinstalled", () => {
 // --- 初期起動 ---
 checkInviteRoomParam();
 syncPrefsUI();
+renderPresetTags();
 render();
 
 if (!hasValidFirebaseConfig()) {

@@ -127,14 +127,10 @@
     <section class="card" aria-labelledby="customSectionTitle">
       <div class="card-header">
         <h2 class="card-title" id="customSectionTitle">自由金額・メモで記録</h2>
+        <button type="button" class="text-btn" id="openPresetsBtn">項目を管理</button>
       </div>
 
-      <div class="preset-tags" id="presetTags" aria-label="よく使うメモの候補">
-        <button type="button" class="tag-chip" data-tag="お弁当" data-suggested="600">お弁当</button>
-        <button type="button" class="tag-chip" data-tag="マイボトル" data-suggested="150">マイボトル</button>
-        <button type="button" class="tag-chip" data-tag="コンビニ我慢" data-suggested="300">コンビニ我慢</button>
-        <button type="button" class="tag-chip" data-tag="特売・割引" data-suggested="">特売・割引</button>
-      </div>
+      <div class="preset-tags" id="presetTags" aria-label="よく使うメモの候補"></div>
 
       <form class="custom-form" id="customForm" novalidate>
         <div class="custom-inputs">
@@ -277,6 +273,43 @@
           現在の記録をすべて置き換える
         </button>
         <button type="button" class="icon-btn full-width-btn" id="cancelImportBtn">キャンセル</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- よく使う項目の追加・管理モーダル -->
+  <div class="modal-backdrop" id="presetsModal" role="dialog" aria-modal="true" aria-labelledby="presetsModalTitle" hidden>
+    <div class="modal">
+      <h2 id="presetsModalTitle">よく使う項目の追加・管理</h2>
+      <p class="modal-note">
+        よく使う節約項目と目安金額（任意）を追加できます。タップするだけでメモと金額が入ります。
+      </p>
+      <form class="preset-add-form" id="addPresetForm" novalidate>
+        <div class="preset-add-row">
+          <input
+            type="text"
+            id="newPresetLabelInput"
+            maxlength="24"
+            placeholder="項目名（例：自販機我慢）"
+            aria-label="新しい項目名"
+            required
+          />
+          <input
+            type="number"
+            id="newPresetAmountInput"
+            inputmode="numeric"
+            min="0"
+            step="10"
+            placeholder="目安円(任意)"
+            aria-label="目安金額（任意）"
+          />
+        </div>
+        <button type="submit" class="primary-action-btn save-btn">項目を追加</button>
+      </form>
+      <ul class="preset-manage-list" id="presetManageList"></ul>
+      <div class="modal-actions space-between">
+        <button type="button" class="text-btn" id="resetPresetsBtn">初期項目に戻す</button>
+        <button type="button" class="icon-btn" id="closePresetsBtn">閉じる</button>
       </div>
     </div>
   </div>
