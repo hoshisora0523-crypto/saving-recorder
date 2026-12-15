@@ -2,18 +2,17 @@
   "use strict";
 
   const STORAGE_KEY = "saving_app_records_v1";
-  const API_KEY_STORAGE = "saving_app_gemini_key";
-  const MODEL_STORAGE = "saving_app_gemini_model";
-  const DEFAULT_MODEL = "gemini-2.5-flash";
+  const PREFS_STORAGE_KEY = "saving_app_prefs_v1";
   const INITIAL_HISTORY_LIMIT = 30;
-  const MAX_IMAGE_DIM = 1024;
-  const JPEG_QUALITY = 0.82;
+
+  const DEFAULT_TIERS = {
+    light: { label: "軽食・昼", price: 400 },
+    standard: { label: "ふつう", price: 600 },
+    hearty: { label: "しっかり・夜", price: 900 }
+  };
 
   let records = loadRecords();
-  let selectedServings = 1;
-  let currentImageBase64 = null;
-  let currentImageMime = "image/jpeg";
-  let lastAiAnalysis = null;
+  let prefs = loadPrefs();
   let lastAddedId = null;
   let chartRangeMonths = 6;
   let selectedChartMonthKey = null;
@@ -29,37 +28,33 @@
   const monthCountEl = document.getElementById("monthCount");
   const monthLabelEl = document.getElementById("monthLabel");
   const undoBtn = document.getElementById("undoBtn");
-  const historyListEl = document.getElementById("historyList");
-  const historyMoreWrap = document.getElementById("historyMoreWrap");
-  const showMoreBtn = document.getElementById("showMoreBtn");
 
-  const apiStatusDot = document.getElementById("apiStatusDot");
-  const currentModelBadge = document.getElementById("currentModelBadge");
+  const memberBadgeText = document.getElementById("memberBadgeText");
   const installAppBtn = document.getElementById("installAppBtn");
 
-  const cameraInput = document.getElementById("cameraInput");
-  const galleryInput = document.getElementById("galleryInput");
-  const previewArea = document.getElementById("previewArea");
-  const previewImg = document.getElementById("previewImg");
-  const clearPhotoBtn = document.getElementById("clearPhotoBtn");
-  const analyzeBtn = document.getElementById("analyzeBtn");
+  const cookingFormulaHint = document.getElementById("cookingFormulaHint");
+  const tierPriceLight = document.getElementById("tierPriceLight");
+  const tierPriceStandard = document.getElementById("tierPriceStandard");
+  const tierPriceHearty = document.getElementById("tierPriceHearty");
+  const recordCookingBtn = document.getElementById("recordCookingBtn");
 
-  const aiResultEl = document.getElementById("aiResult");
-  const resDishNameEl = document.getElementById("resDishName");
-  const resHomeCostEl = document.getElementById("resHomeCost");
-  const resOutCostEl = document.getElementById("resOutCost");
-  const resSavedEl = document.getElementById("resSaved");
-  const resReasonEl = document.getElementById("resReason");
-  const editableSavedInput = document.getElementById("editableSavedInput");
-  const saveAiResultBtn = document.getElementById("saveAiResultBtn");
+  const customForm = document.getElementById("customForm");
+  const customAmountInput = document.getElementById("customAmountInput");
+  const customMemoInput = document.getElementById("customMemoInput");
+  const presetTagButtons = document.querySelectorAll(".tag-chip");
 
   const chartDetailEl = document.getElementById("chartDetail");
   const monthlyChartEl = document.getElementById("monthlyChart");
 
+  const historyListEl = document.getElementById("historyList");
+  const historyMoreWrap = document.getElementById("historyMoreWrap");
+  const showMoreBtn = document.getElementById("showMoreBtn");
+
   const settingsModal = document.getElementById("settingsModal");
-  const apiKeyInput = document.getElementById("apiKeyInput");
-  const toggleApiKeyBtn = document.getElementById("toggleApiKeyBtn");
-  const modelSelect = document.getElementById("modelSelect");
+  const memberNameInput = document.getElementById("memberNameInput");
+  const settingLightInput = document.getElementById("settingLightInput");
+  const settingStandardInput = document.getElementById("settingStandardInput");
+  const settingHeartyInput = document.getElementById("settingHeartyInput");
 
   const importFileInput = document.getElementById("importFileInput");
   const importModal = document.getElementById("importModal");
@@ -67,7 +62,7 @@
 
   const toastEl = document.getElementById("toast");
 
-  // --- ユーティリティ ---
+  // --- ストレージ読み書き ---
 
   function loadRecords() {
     try {
@@ -77,10 +72,61 @@
       if (!Array.isArray(parsed)) return [];
       return parsed.filter((item) => item && typeof item === "object" && Number.isFinite(Number(item.amount)));
     } catch (err) {
-      console.error("Failed to load records from localStorage:", err);
+      console.error("Failed to load records:", err);
       return [];
     }
   }
+
+  function loadPrefs() {
+    const defaults = {
+      servings: 1,
+      tier: "standard",
+      memberName: "",
+      tierPrices: {
+        light: DEFAULT_TIERS.light.price,
+        standard: DEFAULT_TIERS.standard.price,
+        hearty: DEFAULT_TIERS.hearty.price
+      }
+    };
+    try {
+      const raw = localStorage.getItem(PREFS_STORAGE_KEY);
+      if (!raw) return defaults;
+      const parsed = JSON.parse(raw);
+      const servings = Number.isInteger(parsed.servings) && parsed.servings >= 1 && parsed.servings <= 6
+        ? parsed.servings
+        : defaults.servings;
+      const tier = DEFAULT_TIERS[parsed.tier] ? parsed.tier : defaults.tier;
+      const memberName = typeof parsed.memberName === "string" ? parsed.memberName.trim().slice(0, 16) : "";
+      const tp = parsed.tierPrices || {};
+      return {
+        servings,
+        tier,
+        memberName,
+        tierPrices: {
+          light: normalizePositiveInt(tp.light, DEFAULT_TIERS.light.price),
+          standard: normalizePositiveInt(tp.standard, DEFAULT_TIERS.standard.price),
+          hearty: normalizePositiveInt(tp.hearty, DEFAULT_TIERS.hearty.price)
+        }
+      };
+    } catch {
+      return defaults;
+    }
+  }
+
+  function savePrefs() {
+    try {
+      localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(prefs));
+    } catch (err) {
+      console.error("Failed to save prefs:", err);
+    }
+  }
+
+  function normalizePositiveInt(val, fallback) {
+    const num = Math.round(Number(val));
+    return Number.isFinite(num) && num >= 50 ? num : fallback;
+  }
+
+  // --- ユーティリティ ---
 
   function generateId() {
     if (window.crypto && typeof window.crypto.randomUUID === "function") {
@@ -110,16 +156,12 @@
     return "¥" + Math.round(Number(num || 0)).toLocaleString("ja-JP");
   }
 
-  function formatCompactYen(num, isDense) {
+  function formatCompactYen(num) {
     const val = Math.round(Number(num || 0));
     if (val === 0) return "";
     if (val >= 10000) {
       const man = val / 10000;
       return `${man >= 10 ? Math.round(man) : man.toFixed(1).replace(/\.0$/, "")}万`;
-    }
-    if (isDense && val >= 1000) {
-      const k = val / 1000;
-      return `${k.toFixed(1).replace(/\.0$/, "")}k`;
     }
     return `¥${val.toLocaleString("ja-JP")}`;
   }
@@ -178,12 +220,31 @@
     if (animateSummary) pulseSummary();
   }
 
-  function updateApiStatusUI() {
-    const hasKey = Boolean((localStorage.getItem(API_KEY_STORAGE) || "").trim());
-    const model = localStorage.getItem(MODEL_STORAGE) || DEFAULT_MODEL;
-    apiStatusDot.classList.toggle("configured", hasKey);
-    apiStatusDot.title = hasKey ? "APIキー設定済み" : "APIキー未設定";
-    currentModelBadge.textContent = model;
+  // --- 自炊プリセットUI更新 ---
+
+  function syncPrefsUI() {
+    memberBadgeText.textContent = prefs.memberName ? `設定（${prefs.memberName}）` : "設定";
+
+    tierPriceLight.textContent = `${formatYen(prefs.tierPrices.light)}/人`;
+    tierPriceStandard.textContent = `${formatYen(prefs.tierPrices.standard)}/人`;
+    tierPriceHearty.textContent = `${formatYen(prefs.tierPrices.hearty)}/人`;
+
+    document.querySelectorAll(".serving-chip").forEach((chip) => {
+      const active = Number(chip.dataset.val) === prefs.servings;
+      chip.classList.toggle("active", active);
+      chip.setAttribute("aria-checked", String(active));
+    });
+
+    document.querySelectorAll(".tier-chip").forEach((chip) => {
+      const active = chip.dataset.tier === prefs.tier;
+      chip.classList.toggle("active", active);
+      chip.setAttribute("aria-checked", String(active));
+    });
+
+    const unitPrice = prefs.tierPrices[prefs.tier];
+    const total = prefs.servings * unitPrice;
+    cookingFormulaHint.textContent = `${prefs.servings}人 × ${formatYen(unitPrice)}`;
+    recordCookingBtn.textContent = `自炊を記録する（${prefs.servings}人分・+${formatYen(total)}）`;
   }
 
   // --- メイン描画 ---
@@ -278,7 +339,7 @@
         if (b.key === selectedChartMonthKey) classes.push("selected");
         if (b.total === 0) classes.push("zero");
 
-        const valLabel = isDense ? "" : formatCompactYen(b.total, false);
+        const valLabel = isDense ? "" : formatCompactYen(b.total);
         return `
           <button
             type="button"
@@ -345,12 +406,11 @@
     historyListEl.innerHTML = "";
 
     if (records.length === 0) {
-      historyListEl.innerHTML = `<li class="history-empty">まだ記録がありません。ボタンまたは料理写真から記録を始めましょう。</li>`;
+      historyListEl.innerHTML = `<li class="history-empty">まだ記録がありません。上のボタンから節約を記録しましょう。</li>`;
       historyMoreWrap.hidden = true;
       return;
     }
 
-    // 日時の新しい順（同一時刻の場合は後に追加したものを上）
     const sorted = records
       .map((rec, idx) => ({ rec, idx, ts: new Date(rec.date).getTime() || 0 }))
       .sort((a, b) => (b.ts !== a.ts ? b.ts - a.ts : b.idx - a.idx))
@@ -362,10 +422,14 @@
     for (const r of visibleList) {
       const li = document.createElement("li");
       li.className = "history-item";
+      const memberHtml = r.member ? `<span class="member-pill">${escapeHtml(r.member)}</span>` : "";
       li.innerHTML = `
         <div class="history-meta">
           <span class="history-title">${escapeHtml(formatRecordTitle(r))}</span>
-          <span class="history-date">${escapeHtml(formatDateLabel(r.date))}</span>
+          <div class="history-sub-row">
+            <span class="history-date">${escapeHtml(formatDateLabel(r.date))}</span>
+            ${memberHtml}
+          </div>
         </div>
         <div class="history-right">
           <span class="history-amount">+${formatYen(r.amount)}</span>
@@ -415,6 +479,9 @@
       type,
       ...extra
     };
+    if (prefs.memberName) {
+      newRecord.member = prefs.memberName;
+    }
     records.push(newRecord);
     lastAddedId = newRecord.id;
     selectedChartMonthKey = getCurrentMonthKey();
@@ -422,6 +489,7 @@
     return newRecord;
   }
 
+  // 1. クイックボタン
   document.querySelectorAll(".quick-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       const amount = Number(btn.dataset.amount);
@@ -452,218 +520,79 @@
     showToast(`「${formatRecordTitle(removed)}」を取り消しました`);
   });
 
-  // --- 料理写真 AI 外食比較 ---
-
+  // 2. 自炊で外食比較（ワンタップ）
   document.querySelectorAll(".serving-chip").forEach((chip) => {
     chip.addEventListener("click", () => {
-      document.querySelectorAll(".serving-chip").forEach((c) => {
-        const active = c === chip;
-        c.classList.toggle("active", active);
-        c.setAttribute("aria-checked", String(active));
-      });
-      selectedServings = Number(chip.dataset.val);
+      prefs.servings = Number(chip.dataset.val);
+      savePrefs();
+      syncPrefsUI();
     });
   });
 
-  function resetPhotoState() {
-    currentImageBase64 = null;
-    lastAiAnalysis = null;
-    previewImg.removeAttribute("src");
-    previewArea.hidden = true;
-    aiResultEl.hidden = true;
-    cameraInput.value = "";
-    galleryInput.value = "";
-  }
+  document.querySelectorAll(".tier-chip").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      const tier = chip.dataset.tier;
+      if (!DEFAULT_TIERS[tier]) return;
+      prefs.tier = tier;
+      savePrefs();
+      syncPrefsUI();
+    });
+  });
 
-  function handleImageFile(file) {
-    if (!file) return;
-    if (!file.type.startsWith("image/")) {
-      showToast("画像ファイルを選択してください");
+  recordCookingBtn.addEventListener("click", () => {
+    const unitPrice = prefs.tierPrices[prefs.tier];
+    const totalSaved = prefs.servings * unitPrice;
+    const tierLabel = DEFAULT_TIERS[prefs.tier].label;
+    addRecord(totalSaved, `自炊・${tierLabel}（${prefs.servings}人分）`, "home_cooking", {
+      servings: prefs.servings,
+      unitPrice
+    });
+    showToast(`自炊 ${prefs.servings}人分（+${formatYen(totalSaved)}）を記録しました`);
+  });
+
+  // 3. 自由金額・メモ入力
+  presetTagButtons.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const tag = btn.dataset.tag || "";
+      const suggested = btn.dataset.suggested || "";
+      customMemoInput.value = tag;
+      if (suggested && !customAmountInput.value) {
+        customAmountInput.value = suggested;
+      }
+      presetTagButtons.forEach((b) => b.classList.toggle("selected", b === btn));
+      customAmountInput.focus();
+    });
+  });
+
+  customMemoInput.addEventListener("input", () => {
+    const val = customMemoInput.value.trim();
+    presetTagButtons.forEach((b) => b.classList.toggle("selected", b.dataset.tag === val));
+  });
+
+  customForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const amount = Math.round(toFiniteNumber(customAmountInput.value, NaN));
+    if (!Number.isFinite(amount) || amount <= 0) {
+      showToast("1円以上の金額を入力してください");
+      customAmountInput.focus();
       return;
     }
-
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      const img = new Image();
-      img.onload = () => {
-        let w = img.width;
-        let h = img.height;
-        if (w > MAX_IMAGE_DIM || h > MAX_IMAGE_DIM) {
-          if (w > h) {
-            h = Math.round((h * MAX_IMAGE_DIM) / w);
-            w = MAX_IMAGE_DIM;
-          } else {
-            w = Math.round((w * MAX_IMAGE_DIM) / h);
-            h = MAX_IMAGE_DIM;
-          }
-        }
-
-        const canvas = document.createElement("canvas");
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext("2d");
-        ctx.drawImage(img, 0, 0, w, h);
-
-        const dataUrl = canvas.toDataURL("image/jpeg", JPEG_QUALITY);
-        currentImageBase64 = dataUrl.split(",")[1];
-        currentImageMime = "image/jpeg";
-        lastAiAnalysis = null;
-
-        previewImg.src = dataUrl;
-        previewArea.hidden = false;
-        aiResultEl.hidden = true;
-      };
-      img.onerror = () => {
-        showToast("画像の読み込みに失敗しました");
-      };
-      img.src = e.target.result;
-    };
-    reader.onerror = () => {
-      showToast("ファイルの読み込みに失敗しました");
-    };
-    reader.readAsDataURL(file);
-  }
-
-  cameraInput.addEventListener("change", (e) => {
-    handleImageFile(e.target.files[0]);
-    e.target.value = "";
-  });
-
-  galleryInput.addEventListener("change", (e) => {
-    handleImageFile(e.target.files[0]);
-    e.target.value = "";
-  });
-
-  clearPhotoBtn.addEventListener("click", resetPhotoState);
-
-  function parseJsonResponse(rawText) {
-    const cleaned = String(rawText || "{}")
-      .trim()
-      .replace(/^```(?:json)?\s*/i, "")
-      .replace(/\s*```$/, "");
-    return JSON.parse(cleaned);
-  }
-
-  analyzeBtn.addEventListener("click", async () => {
-    const apiKey = (localStorage.getItem(API_KEY_STORAGE) || "").trim();
-    const model = localStorage.getItem(MODEL_STORAGE) || DEFAULT_MODEL;
-
-    if (!apiKey) {
-      showToast("先に右上の「API設定」からキーを入力してください");
-      openSettingsModal();
-      return;
-    }
-    if (!currentImageBase64) return;
-
-    analyzeBtn.disabled = true;
-    analyzeBtn.textContent = "AIが料理と相場を計算中...";
-
-    const prompt = `
-あなたは日本の家庭料理・外食相場のアドバイザーです。
-添付された料理写真を見て、これを「${selectedServings}人分」として用意した場合のコストと、日本の一般的な外食店で同等の食事をした場合の価格を比較してください。
-
-必ず以下のJSON形式のみで出力してください（Markdownのコードブロックは不要です）。
-{
-  "dish_name": "料理名",
-  "home_cost_total": ${selectedServings}人分の自炊・購入推定金額（数値のみ、日本円）,
-  "eating_out_total": ${selectedServings}人分の外食相場金額（数値のみ、日本円）,
-  "saved_amount": eating_out_total から home_cost_total を引いた節約額（数値のみ、マイナスの場合は0）,
-  "reason": "1人あたりの単価根拠と差額の簡潔な説明（80文字以内）"
-}
-`.trim();
-
-    try {
-      const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            contents: [
-              {
-                parts: [
-                  { text: prompt },
-                  {
-                    inline_data: {
-                      mime_type: currentImageMime,
-                      data: currentImageBase64
-                    }
-                  }
-                ]
-              }
-            ],
-            generationConfig: {
-              responseMimeType: "application/json"
-            }
-          })
-        }
-      );
-
-      if (!res.ok) {
-        const errText = await res.text();
-        throw new Error(`APIエラー (${res.status}): ${errText.slice(0, 200)}`);
-      }
-
-      const data = await res.json();
-      const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text || "{}";
-      const parsed = parseJsonResponse(rawText);
-
-      const homeCost = Math.max(0, Math.round(toFiniteNumber(parsed.home_cost_total, 0)));
-      const outCost = Math.max(0, Math.round(toFiniteNumber(parsed.eating_out_total, 0)));
-      const fallbackSaved = Math.max(0, outCost - homeCost);
-      const saved = Math.max(0, Math.round(toFiniteNumber(parsed.saved_amount, fallbackSaved)));
-
-      lastAiAnalysis = {
-        dishName: String(parsed.dish_name || "料理").trim() || "料理",
-        servings: selectedServings,
-        homeCost,
-        outCost,
-        saved
-      };
-
-      resDishNameEl.textContent = `${lastAiAnalysis.dishName}（${selectedServings}人分）`;
-      resHomeCostEl.textContent = formatYen(homeCost);
-      resOutCostEl.textContent = formatYen(outCost);
-      resSavedEl.textContent = formatYen(saved);
-      resReasonEl.textContent = parsed.reason ? String(parsed.reason) : "";
-      editableSavedInput.value = String(saved);
-      aiResultEl.hidden = false;
-    } catch (err) {
-      console.error(err);
-      showToast("判定に失敗しました。APIキーや通信状況を確認してください");
-      alert(`判定に失敗しました: ${err.message}`);
-    } finally {
-      analyzeBtn.disabled = false;
-      analyzeBtn.textContent = "AIに節約額を聞く";
-    }
-  });
-
-  saveAiResultBtn.addEventListener("click", () => {
-    if (!lastAiAnalysis) return;
-    const finalSaved = Math.max(0, Math.round(toFiniteNumber(editableSavedInput.value, 0)));
-    addRecord(
-      finalSaved,
-      `${lastAiAnalysis.dishName}（${lastAiAnalysis.servings}人分）`,
-      "ai_photo",
-      {
-        servings: lastAiAnalysis.servings,
-        homeCost: lastAiAnalysis.homeCost,
-        outCost: lastAiAnalysis.outCost
-      }
-    );
-    showToast(`+${formatYen(finalSaved)} を記録しました`);
-    resetPhotoState();
+    const memo = customMemoInput.value.trim() || "節約メモ";
+    addRecord(amount, memo, "custom");
+    showToast(`「${memo}」+${formatYen(amount)} を記録しました`);
+    customAmountInput.value = "";
+    customMemoInput.value = "";
+    presetTagButtons.forEach((b) => b.classList.remove("selected"));
   });
 
   // --- 設定モーダル ---
 
   function openSettingsModal() {
-    apiKeyInput.value = localStorage.getItem(API_KEY_STORAGE) || "";
-    apiKeyInput.type = "password";
-    toggleApiKeyBtn.textContent = "表示";
-    modelSelect.value = localStorage.getItem(MODEL_STORAGE) || DEFAULT_MODEL;
+    memberNameInput.value = prefs.memberName;
+    settingLightInput.value = String(prefs.tierPrices.light);
+    settingStandardInput.value = String(prefs.tierPrices.standard);
+    settingHeartyInput.value = String(prefs.tierPrices.hearty);
     settingsModal.hidden = false;
-    apiKeyInput.focus();
   }
 
   function closeSettingsModal() {
@@ -673,38 +602,30 @@
   document.getElementById("openSettingsBtn").addEventListener("click", openSettingsModal);
   document.getElementById("closeSettingsBtn").addEventListener("click", closeSettingsModal);
 
-  toggleApiKeyBtn.addEventListener("click", () => {
-    const isHidden = apiKeyInput.type === "password";
-    apiKeyInput.type = isHidden ? "text" : "password";
-    toggleApiKeyBtn.textContent = isHidden ? "隠す" : "表示";
-  });
-
   document.getElementById("saveSettingsBtn").addEventListener("click", () => {
-    const key = apiKeyInput.value.trim();
-    const model = modelSelect.value || DEFAULT_MODEL;
-    if (key) {
-      localStorage.setItem(API_KEY_STORAGE, key);
-    } else {
-      localStorage.removeItem(API_KEY_STORAGE);
-    }
-    localStorage.setItem(MODEL_STORAGE, model);
-    updateApiStatusUI();
+    prefs.memberName = memberNameInput.value.trim().slice(0, 16);
+    prefs.tierPrices.light = normalizePositiveInt(settingLightInput.value, DEFAULT_TIERS.light.price);
+    prefs.tierPrices.standard = normalizePositiveInt(settingStandardInput.value, DEFAULT_TIERS.standard.price);
+    prefs.tierPrices.hearty = normalizePositiveInt(settingHeartyInput.value, DEFAULT_TIERS.hearty.price);
+    savePrefs();
+    syncPrefsUI();
     closeSettingsModal();
-    showToast(key ? "API設定を保存しました" : "APIキーをクリアしました");
+    showToast("設定を保存しました");
   });
 
   settingsModal.addEventListener("click", (e) => {
     if (e.target === settingsModal) closeSettingsModal();
   });
 
-  // --- JSON エクスポート & インポート（復元） ---
+  // --- JSON エクスポート & インポート（家族共有・復元） ---
 
   document.getElementById("exportBtn").addEventListener("click", () => {
     const blob = new Blob([JSON.stringify(records, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
+    const safeMember = prefs.memberName ? `-${prefs.memberName.replace(/[\\/:*?"<>|\s]+/g, "_")}` : "";
     a.href = url;
-    a.download = `saving-records-${getCurrentMonthKey()}.json`;
+    a.download = `saving-records-${getCurrentMonthKey()}${safeMember}.json`;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -735,11 +656,8 @@
       if (Number.isInteger(Number(item.servings)) && Number(item.servings) > 0) {
         rec.servings = Number(item.servings);
       }
-      if (Number.isFinite(Number(item.homeCost))) {
-        rec.homeCost = Math.max(0, Math.round(Number(item.homeCost)));
-      }
-      if (Number.isFinite(Number(item.outCost))) {
-        rec.outCost = Math.max(0, Math.round(Number(item.outCost)));
+      if (typeof item.member === "string" && item.member.trim()) {
+        rec.member = item.member.trim().slice(0, 16);
       }
       normalized.push(rec);
     }
@@ -767,13 +685,13 @@
         const parsed = JSON.parse(String(reader.result || ""));
         const normalized = normalizeImportedRecords(parsed);
         if (!normalized || normalized.length === 0) {
-          showToast("復元できる有効な節約データが見つかりませんでした");
+          showToast("読み込める有効な節約データが見つかりませんでした");
           return;
         }
         pendingImportRecords = normalized;
         const importTotal = normalized.reduce((sum, r) => sum + r.amount, 0);
         importSummaryText.textContent =
-          `${normalized.length}件（合計 ${formatYen(importTotal)}）の記録を読み込みました。復元方法を選んでください。`;
+          `${normalized.length}件（合計 ${formatYen(importTotal)}）の記録を読み込みました。取り込み方法を選んでください。`;
         importModal.hidden = false;
       } catch (err) {
         console.error(err);
@@ -804,7 +722,7 @@
     lastAddedId = null;
     closeImportModal();
     saveRecords({ animateSummary: true });
-    showToast(`${count}件の記録で復元しました`);
+    showToast(`${count}件の記録で置き換えました`);
   });
 
   document.getElementById("cancelImportBtn").addEventListener("click", closeImportModal);
@@ -812,7 +730,6 @@
     if (e.target === importModal) closeImportModal();
   });
 
-  // Escapeキーでモーダルを閉じる
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       if (!settingsModal.hidden) closeSettingsModal();
@@ -853,6 +770,6 @@
   });
 
   // --- 初期描画 ---
-  updateApiStatusUI();
+  syncPrefsUI();
   render();
 })();

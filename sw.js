@@ -1,10 +1,12 @@
-const CACHE_NAME = "saving-recorder-v1";
-const APP_SHELL_ASSETS = [
+const CACHE_NAME = "saving-recorder-v3";
+const CORE_ASSETS = [
   "./",
   "./index.html",
   "./style.css",
   "./app.js",
-  "./manifest.json",
+  "./manifest.json"
+];
+const OPTIONAL_ASSETS = [
   "./icons/icon-192.png",
   "./icons/icon-512.png",
   "./icons/icon-maskable-512.png",
@@ -15,7 +17,18 @@ self.addEventListener("install", (event) => {
   event.waitUntil(
     caches
       .open(CACHE_NAME)
-      .then((cache) => cache.addAll(APP_SHELL_ASSETS))
+      .then(async (cache) => {
+        await cache.addAll(CORE_ASSETS);
+        // アイコン類は個別キャッシュし、万一未配置でも Service Worker の登録全体を失敗させない
+        await Promise.allSettled(
+          OPTIONAL_ASSETS.map(async (asset) => {
+            const res = await fetch(asset);
+            if (res && res.ok) {
+              await cache.put(asset, res);
+            }
+          })
+        );
+      })
       .then(() => self.skipWaiting())
   );
 });
