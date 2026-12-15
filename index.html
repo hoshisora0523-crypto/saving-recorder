@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="description" content="日常の小さな節約と、料理写真のAI外食比較による節約額をワンタップで記録・可視化するモバイル優先の節約レコーダー。" />
+  <meta name="theme-color" content="#059669" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="節約レコーダー" />
+  <title>節約レコーダー</title>
+
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png" />
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+
+  <header class="app-header">
+    <div class="header-inner">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">¥</span>
+        <h1>節約レコーダー</h1>
+      </div>
+      <div class="header-actions">
+        <button type="button" class="icon-btn install-btn" id="installAppBtn" hidden>
+          ホームに追加
+        </button>
+        <button type="button" class="icon-btn" id="openSettingsBtn" aria-label="Gemini API設定を開く">
+          <span class="api-status-dot" id="apiStatusDot" aria-hidden="true"></span>
+          <span>API設定</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- サマリー表示（目標金額なし・累計と今月を常時表示） -->
+    <section class="card summary-card" aria-label="節約額サマリー">
+      <div class="summary-grid">
+        <div class="summary-box total">
+          <div class="summary-label">累計節約額</div>
+          <div class="summary-amount" id="totalAmount">¥0</div>
+          <div class="summary-sub" id="totalCount">0件の記録</div>
+        </div>
+        <div class="summary-box month">
+          <div class="summary-label" id="monthLabel">今月の節約額</div>
+          <div class="summary-amount" id="monthAmount">¥0</div>
+          <div class="summary-sub" id="monthCount">今月 0件</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 機能1: クイック節約ボタン -->
+    <section class="card" aria-labelledby="quickSectionTitle">
+      <div class="card-header">
+        <h2 class="card-title" id="quickSectionTitle">ワンタップ節約加算</h2>
+        <button type="button" class="text-btn undo-btn" id="undoBtn" disabled>
+          直前の1件を取り消す
+        </button>
+      </div>
+      <div class="quick-grid">
+        <button type="button" class="quick-btn" data-amount="100">
+          <span class="quick-plus">+</span>100<span class="quick-unit">円</span>
+        </button>
+        <button type="button" class="quick-btn" data-amount="300">
+          <span class="quick-plus">+</span>300<span class="quick-unit">円</span>
+        </button>
+        <button type="button" class="quick-btn" data-amount="500">
+          <span class="quick-plus">+</span>500<span class="quick-unit">円</span>
+        </button>
+        <button type="button" class="quick-btn" data-amount="1000">
+          <span class="quick-plus">+</span>1,000<span class="quick-unit">円</span>
+        </button>
+      </div>
+    </section>
+
+    <!-- 機能2: 料理写真によるAI外食比較 -->
+    <section class="card" aria-labelledby="aiSectionTitle">
+      <div class="card-header">
+        <h2 class="card-title" id="aiSectionTitle">料理写真で外食比較（AI判定）</h2>
+        <span class="card-badge" id="currentModelBadge">gemini-2.5-flash</span>
+      </div>
+
+      <div class="servings-block">
+        <span class="servings-label" id="servingsGroupLabel">対象人数</span>
+        <div class="servings-selector" id="servingsSelector" role="radiogroup" aria-labelledby="servingsGroupLabel">
+          <button type="button" class="serving-chip active" data-val="1" role="radio" aria-checked="true">1人</button>
+          <button type="button" class="serving-chip" data-val="2" role="radio" aria-checked="false">2人</button>
+          <button type="button" class="serving-chip" data-val="3" role="radio" aria-checked="false">3人</button>
+          <button type="button" class="serving-chip" data-val="4" role="radio" aria-checked="false">4人</button>
+          <button type="button" class="serving-chip" data-val="5" role="radio" aria-checked="false">5人</button>
+          <button type="button" class="serving-chip" data-val="6" role="radio" aria-checked="false">6人</button>
+        </div>
+      </div>
+
+      <div class="photo-actions">
+        <label class="photo-btn" for="cameraInput">
+          <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z" />
+            <circle cx="12" cy="13" r="3" />
+          </svg>
+          <span>カメラで撮る</span>
+        </label>
+        <label class="photo-btn" for="galleryInput">
+          <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect width="18" height="18" x="3" y="3" rx="2" ry="2" />
+            <circle cx="9" cy="9" r="2" />
+            <path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21" />
+          </svg>
+          <span>写真を選ぶ</span>
+        </label>
+      </div>
+      <input type="file" id="cameraInput" accept="image/*" capture="environment" />
+      <input type="file" id="galleryInput" accept="image/*" />
+
+      <div class="preview-area" id="previewArea" hidden>
+        <div class="preview-frame">
+          <img id="previewImg" alt="選択した料理のプレビュー" />
+          <button type="button" class="preview-clear-btn" id="clearPhotoBtn" aria-label="写真をクリア">✕</button>
+        </div>
+        <button type="button" class="primary-action-btn" id="analyzeBtn">AIに節約額を聞く</button>
+      </div>
+
+      <div class="ai-result" id="aiResult" hidden>
+        <div class="ai-result-header">
+          <div class="ai-dish-title" id="resDishName">-</div>
+        </div>
+        <div class="ai-metrics">
+          <div class="metric-item">
+            <div class="metric-label">自炊・購入推定</div>
+            <div class="metric-val" id="resHomeCost">¥0</div>
+          </div>
+          <div class="metric-item">
+            <div class="metric-label">外食相場</div>
+            <div class="metric-val" id="resOutCost">¥0</div>
+          </div>
+          <div class="metric-item highlight">
+            <div class="metric-label">節約額</div>
+            <div class="metric-val" id="resSaved">¥0</div>
+          </div>
+        </div>
+        <p class="ai-reason" id="resReason"></p>
+        <div class="edit-row">
+          <label for="editableSavedInput">記録する節約額（調整可）</label>
+          <div class="yen-input-wrap">
+            <span class="yen-prefix">¥</span>
+            <input type="number" id="editableSavedInput" inputmode="numeric" min="0" step="10" />
+          </div>
+        </div>
+        <button type="button" class="primary-action-btn save-btn" id="saveAiResultBtn">
+          この節約額を記録する
+        </button>
+      </div>
+    </section>
+
+    <!-- 拡張機能: 月別節約額の推移グラフ -->
+    <section class="card" aria-labelledby="chartSectionTitle">
+      <div class="card-header">
+        <h2 class="card-title" id="chartSectionTitle">月別の節約推移</h2>
+        <div class="range-toggle" role="group" aria-label="表示期間切り替え">
+          <button type="button" class="range-btn active" data-months="6" aria-pressed="true">6ヶ月</button>
+          <button type="button" class="range-btn" data-months="12" aria-pressed="false">12ヶ月</button>
+        </div>
+      </div>
+      <div class="chart-detail" id="chartDetail">棒をタップすると詳細を表示します</div>
+      <div class="chart-wrap" id="monthlyChart" role="img" aria-label="過去の月別節約額グラフ"></div>
+    </section>
+
+    <!-- 履歴 & データ管理（JSONエクスポート / インポート） -->
+    <section class="card" aria-labelledby="historySectionTitle">
+      <div class="card-header history-header">
+        <h2 class="card-title" id="historySectionTitle">最近の記録</h2>
+        <div class="data-actions">
+          <button type="button" class="chip-action-btn" id="importBtn">JSON読込</button>
+          <button type="button" class="chip-action-btn" id="exportBtn">JSON書出</button>
+        </div>
+      </div>
+      <input type="file" id="importFileInput" accept="application/json,.json" />
+      <ul class="history-list" id="historyList"></ul>
+      <div class="history-more-wrap" id="historyMoreWrap" hidden>
+        <button type="button" class="secondary-btn" id="showMoreBtn">すべての記録を表示</button>
+      </div>
+    </section>
+  </main>
+
+  <!-- Gemini API 設定モーダル -->
+  <div class="modal-backdrop" id="settingsModal" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle" hidden>
+    <div class="modal">
+      <h2 id="settingsModalTitle">Gemini API 設定</h2>
+      <p class="modal-note">
+        APIキーはこのブラウザの <code>localStorage</code> にのみ保存され、外部サーバーへ送信されることはありません（Gemini APIへの直接通信のみに使用します）。
+      </p>
+      <label class="field-label">
+        <span>Gemini API キー</span>
+        <div class="password-field">
+          <input type="password" id="apiKeyInput" placeholder="AIzaSy..." autocomplete="off" spellcheck="false" />
+          <button type="button" class="toggle-vis-btn" id="toggleApiKeyBtn" aria-label="APIキーを表示">表示</button>
+        </div>
+      </label>
+      <label class="field-label">
+        <span>使用モデル</span>
+        <select id="modelSelect">
+          <option value="gemini-2.5-flash">gemini-2.5-flash（推奨・高速）</option>
+          <option value="gemini-2.5-pro">gemini-2.5-pro（高精度）</option>
+        </select>
+      </label>
+      <div class="modal-actions">
+        <button type="button" class="icon-btn" id="closeSettingsBtn">閉じる</button>
+        <button type="button" class="primary-action-btn modal-primary-btn" id="saveSettingsBtn">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- JSONインポート確認モーダル -->
+  <div class="modal-backdrop" id="importModal" role="dialog" aria-modal="true" aria-labelledby="importModalTitle" hidden>
+    <div class="modal">
+      <h2 id="importModalTitle">JSONデータの復元</h2>
+      <p class="modal-note" id="importSummaryText"></p>
+      <div class="import-mode-actions">
+        <button type="button" class="primary-action-btn save-btn" id="importMergeBtn">
+          現在の記録に追加（重複はスキップ）
+        </button>
+        <button type="button" class="danger-outline-btn" id="importReplaceBtn">
+          現在の記録をすべて置き換える
+        </button>
+        <button type="button" class="icon-btn full-width-btn" id="cancelImportBtn">キャンセル</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="./app.js" defer></script>
+</body>
+</html>
