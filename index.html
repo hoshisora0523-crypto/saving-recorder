@@ -160,17 +160,24 @@
       </form>
     </section>
 
-    <!-- 月別節約額の推移グラフ -->
+    <!-- 日別・週別・月別の節約推移グラフ -->
     <section class="card" aria-labelledby="chartSectionTitle">
-      <div class="card-header">
-        <h2 class="card-title" id="chartSectionTitle">月別の節約推移</h2>
-        <div class="range-toggle" role="group" aria-label="表示期間切り替え">
-          <button type="button" class="range-btn active" data-months="6" aria-pressed="true">6ヶ月</button>
-          <button type="button" class="range-btn" data-months="12" aria-pressed="false">12ヶ月</button>
+      <div class="card-header chart-header">
+        <h2 class="card-title" id="chartSectionTitle">節約の推移</h2>
+      </div>
+      <div class="chart-controls">
+        <div class="period-tabs" id="chartPeriodTabs" role="tablist" aria-label="集計単位の切り替え">
+          <button type="button" class="period-tab" data-period="day" role="tab" aria-selected="false">日別</button>
+          <button type="button" class="period-tab" data-period="week" role="tab" aria-selected="false">週別</button>
+          <button type="button" class="period-tab active" data-period="month" role="tab" aria-selected="true">月別</button>
+        </div>
+        <div class="range-toggle" id="chartRangeToggle" role="group" aria-label="表示期間切り替え">
+          <button type="button" class="range-btn active" data-range-index="0" aria-pressed="true">6ヶ月</button>
+          <button type="button" class="range-btn" data-range-index="1" aria-pressed="false">12ヶ月</button>
         </div>
       </div>
       <div class="chart-detail" id="chartDetail">棒をタップすると詳細を表示します</div>
-      <div class="chart-wrap" id="monthlyChart" role="img" aria-label="過去の月別節約額グラフ"></div>
+      <div class="chart-wrap" id="monthlyChart" role="img" aria-label="節約額の推移グラフ"></div>
     </section>
 
     <!-- 履歴 & データ管理（JSON入出力バックアップ） -->

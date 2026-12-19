@@ -1,4 +1,4 @@
-const CACHE_NAME = "saving-recorder-v7";
+const CACHE_NAME = "saving-recorder-v8";
 const CORE_ASSETS = [
   "./",
   "./index.html",

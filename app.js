@@ -18,13 +18,39 @@ const DEFAULT_PRESET_TAGS = [
   { id: "preset-sale", label: "特売・割引", amount: null }
 ];
 
+const WEEKDAYS = ["日", "月", "火", "水", "木", "金", "土"];
+
+const CHART_CONFIG = {
+  day: {
+    label: "日別",
+    ranges: [
+      { count: 7, label: "7日" },
+      { count: 14, label: "14日" }
+    ]
+  },
+  week: {
+    label: "週別",
+    ranges: [
+      { count: 6, label: "6週" },
+      { count: 12, label: "12週" }
+    ]
+  },
+  month: {
+    label: "月別",
+    ranges: [
+      { count: 6, label: "6ヶ月" },
+      { count: 12, label: "12ヶ月" }
+    ]
+  }
+};
+
 let records = loadRecordsFromKey(STORAGE_KEY);
 let prefs = loadPrefs();
 let lastAddedId = null;
 let lastAutoFilledAmount = "";
 let editingRecordId = null;
-let chartRangeMonths = 6;
-let selectedChartMonthKey = null;
+let chartRangeIndex = 0;
+let selectedChartBucketKey = null;
 let showAllHistory = false;
 let pendingImportRecords = null;
 let toastTimer = null;
@@ -71,6 +97,8 @@ const newPresetAmountInput = document.getElementById("newPresetAmountInput");
 const presetManageList = document.getElementById("presetManageList");
 const resetPresetsBtn = document.getElementById("resetPresetsBtn");
 
+const chartPeriodTabsEl = document.getElementById("chartPeriodTabs");
+const chartRangeToggleEl = document.getElementById("chartRangeToggle");
 const chartDetailEl = document.getElementById("chartDetail");
 const monthlyChartEl = document.getElementById("monthlyChart");
 
@@ -153,6 +181,7 @@ function loadPrefs() {
     tier: "standard",
     memberName: "",
     roomCode: "",
+    chartPeriod: "month",
     presetTags: cloneDefaultPresetTags(),
     tierPrices: {
       light: DEFAULT_TIERS.light.price,
@@ -174,6 +203,7 @@ function loadPrefs() {
       typeof parsed.roomCode === "string" && ROOM_CODE_PATTERN.test(parsed.roomCode.trim())
         ? parsed.roomCode.trim()
         : "";
+    const chartPeriod = CHART_CONFIG[parsed.chartPeriod] ? parsed.chartPeriod : defaults.chartPeriod;
     const presetTags = Array.isArray(parsed.presetTags)
       ? normalizePresetTags(parsed.presetTags)
       : cloneDefaultPresetTags();
@@ -183,6 +213,7 @@ function loadPrefs() {
       tier,
       memberName,
       roomCode,
+      chartPeriod,
       presetTags,
       tierPrices: {
         light: normalizePositiveInt(tp.light, DEFAULT_TIERS.light.price),
@@ -682,25 +713,120 @@ function render() {
     memberBreakdownEl.innerHTML = "";
   }
 
-  renderMonthlyChart(currentMonthKey);
+  renderChart();
   renderHistory();
 }
 
-// --- 月別推移グラフ描画 ---
+// --- 日別・週別・月別の推移グラフ描画 ---
+
+function getDayKeyFromDate(dateObj) {
+  if (!(dateObj instanceof Date) || Number.isNaN(dateObj.getTime())) return "";
+  return `${dateObj.getFullYear()}-${String(dateObj.getMonth() + 1).padStart(2, "0")}-${String(dateObj.getDate()).padStart(2, "0")}`;
+}
+
+function getWeekStartDate(dateObj) {
+  if (!(dateObj instanceof Date) || Number.isNaN(dateObj.getTime())) return null;
+  const diffFromMonday = (dateObj.getDay() + 6) % 7;
+  return new Date(dateObj.getFullYear(), dateObj.getMonth(), dateObj.getDate() - diffFromMonday);
+}
+
+function getWeekKeyFromDate(dateObj) {
+  const start = getWeekStartDate(dateObj);
+  return start ? getDayKeyFromDate(start) : "";
+}
+
+function getCurrentChartKey(period = prefs.chartPeriod) {
+  const now = new Date();
+  if (period === "day") return getDayKeyFromDate(now);
+  if (period === "week") return getWeekKeyFromDate(now);
+  return getMonthKeyFromDate(now);
+}
+
+function buildDailyBuckets(daysCount) {
+  const now = new Date();
+  const todayKey = getDayKeyFromDate(now);
+  const isDense = daysCount >= 12;
+  const bucketMap = new Map();
+  const buckets = [];
+
+  for (let i = daysCount - 1; i >= 0; i -= 1) {
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
+    const key = getDayKeyFromDate(d);
+    const weekday = WEEKDAYS[d.getDay()];
+    const currentSuffix = key === todayKey ? "（今日）" : "";
+    const bucket = {
+      key,
+      label: isDense ? `${d.getDate()}` : `${d.getMonth() + 1}/${d.getDate()}`,
+      detailTitle: `${d.getMonth() + 1}月${d.getDate()}日(${weekday})${currentSuffix}`,
+      total: 0,
+      count: 0
+    };
+    buckets.push(bucket);
+    bucketMap.set(key, bucket);
+  }
+
+  for (const r of records) {
+    const key = getDayKeyFromDate(new Date(r.date));
+    const target = bucketMap.get(key);
+    if (target) {
+      target.total += Number(r.amount) || 0;
+      target.count += 1;
+    }
+  }
+
+  return buckets;
+}
+
+function buildWeeklyBuckets(weeksCount) {
+  const now = new Date();
+  const thisMonday = getWeekStartDate(now);
+  const currentWeekKey = getDayKeyFromDate(thisMonday);
+  const isDense = weeksCount >= 12;
+  const bucketMap = new Map();
+  const buckets = [];
+
+  for (let i = weeksCount - 1; i >= 0; i -= 1) {
+    const start = new Date(thisMonday.getFullYear(), thisMonday.getMonth(), thisMonday.getDate() - i * 7);
+    const end = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 6);
+    const key = getDayKeyFromDate(start);
+    const currentSuffix = key === currentWeekKey ? "（今週）" : "";
+    const bucket = {
+      key,
+      label: isDense ? `${start.getMonth() + 1}/${start.getDate()}` : `${start.getMonth() + 1}/${start.getDate()}~`,
+      detailTitle: `${start.getMonth() + 1}/${start.getDate()}(月)〜${end.getMonth() + 1}/${end.getDate()}(日)${currentSuffix}`,
+      total: 0,
+      count: 0
+    };
+    buckets.push(bucket);
+    bucketMap.set(key, bucket);
+  }
+
+  for (const r of records) {
+    const key = getWeekKeyFromDate(new Date(r.date));
+    const target = bucketMap.get(key);
+    if (target) {
+      target.total += Number(r.amount) || 0;
+      target.count += 1;
+    }
+  }
+
+  return buckets;
+}
 
 function buildMonthlyBuckets(monthsCount) {
   const now = new Date();
+  const currentMonthKey = getMonthKeyFromDate(now);
   const bucketMap = new Map();
   const buckets = [];
 
   for (let i = monthsCount - 1; i >= 0; i -= 1) {
     const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
     const key = getMonthKeyFromDate(d);
+    const currentSuffix = key === currentMonthKey ? "（今月）" : "";
     const bucket = {
       key,
-      year: d.getFullYear(),
-      month: d.getMonth() + 1,
       label: `${d.getMonth() + 1}月`,
+      detailTitle: `${d.getFullYear()}年${d.getMonth() + 1}月${currentSuffix}`,
       total: 0,
       count: 0
     };
@@ -720,22 +846,53 @@ function buildMonthlyBuckets(monthsCount) {
   return buckets;
 }
 
-function renderMonthlyChart(currentMonthKey) {
-  const buckets = buildMonthlyBuckets(chartRangeMonths);
+function syncChartControlsUI() {
+  const period = CHART_CONFIG[prefs.chartPeriod] ? prefs.chartPeriod : "month";
+  const config = CHART_CONFIG[period];
+
+  chartPeriodTabsEl.querySelectorAll(".period-tab").forEach((tab) => {
+    const active = tab.dataset.period === period;
+    tab.classList.toggle("active", active);
+    tab.setAttribute("aria-selected", String(active));
+  });
+
+  const rangeButtons = chartRangeToggleEl.querySelectorAll(".range-btn");
+  rangeButtons.forEach((btn, idx) => {
+    const rangeDef = config.ranges[idx];
+    if (!rangeDef) return;
+    btn.textContent = rangeDef.label;
+    const active = idx === chartRangeIndex;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", String(active));
+  });
+}
+
+function renderChart() {
+  const period = CHART_CONFIG[prefs.chartPeriod] ? prefs.chartPeriod : "month";
+  const config = CHART_CONFIG[period];
+  const rangeDef = config.ranges[chartRangeIndex] || config.ranges[0];
+  const currentKey = getCurrentChartKey(period);
+
+  const buckets =
+    period === "day"
+      ? buildDailyBuckets(rangeDef.count)
+      : period === "week"
+        ? buildWeeklyBuckets(rangeDef.count)
+        : buildMonthlyBuckets(rangeDef.count);
+
   const maxTotal = Math.max(...buckets.map((b) => b.total), 0);
 
-  if (!selectedChartMonthKey || !buckets.some((b) => b.key === selectedChartMonthKey)) {
-    selectedChartMonthKey = currentMonthKey;
+  if (!selectedChartBucketKey || !buckets.some((b) => b.key === selectedChartBucketKey)) {
+    selectedChartBucketKey = currentKey;
   }
 
-  const activeBucket = buckets.find((b) => b.key === selectedChartMonthKey) || buckets[buckets.length - 1];
-  const currentTag = activeBucket.key === currentMonthKey ? "（今月）" : "";
+  const activeBucket = buckets.find((b) => b.key === selectedChartBucketKey) || buckets[buckets.length - 1];
   chartDetailEl.innerHTML = `
-    <span>${activeBucket.year}年${activeBucket.month}月${currentTag}</span>
+    <span>${escapeHtml(activeBucket.detailTitle)}</span>
     <strong>${formatYen(activeBucket.total)}（${activeBucket.count}件）</strong>
   `;
 
-  const isDense = chartRangeMonths >= 12;
+  const isDense = rangeDef.count >= 12;
   const denseClass = isDense ? " dense" : "";
   const colsStyle = `grid-template-columns: repeat(${buckets.length}, minmax(0, 1fr));`;
 
@@ -743,8 +900,8 @@ function renderMonthlyChart(currentMonthKey) {
     .map((b) => {
       const heightPct = maxTotal > 0 ? Math.max(b.total > 0 ? 8 : 0, Math.round((b.total / maxTotal) * 100)) : 0;
       const classes = ["chart-col"];
-      if (b.key === currentMonthKey) classes.push("current");
-      if (b.key === selectedChartMonthKey) classes.push("selected");
+      if (b.key === currentKey) classes.push("current");
+      if (b.key === selectedChartBucketKey) classes.push("selected");
       if (b.total === 0) classes.push("zero");
 
       const valLabel = isDense ? "" : formatCompactYen(b.total);
@@ -752,8 +909,8 @@ function renderMonthlyChart(currentMonthKey) {
         <button
           type="button"
           class="${classes.join(" ")}"
-          data-month-key="${b.key}"
-          aria-label="${b.year}年${b.month}月 ${formatYen(b.total)} ${b.count}件"
+          data-bucket-key="${b.key}"
+          aria-label="${escapeHtml(b.detailTitle)} ${formatYen(b.total)} ${b.count}件"
         >
           ${valLabel ? `<span class="chart-col-val">${escapeHtml(valLabel)}</span>` : ""}
           <span class="chart-bar-track">
@@ -767,9 +924,9 @@ function renderMonthlyChart(currentMonthKey) {
   const labelsHtml = buckets
     .map((b) => {
       const classes = ["chart-month-label"];
-      if (b.key === currentMonthKey) classes.push("current");
-      if (b.key === selectedChartMonthKey) classes.push("selected");
-      return `<button type="button" class="${classes.join(" ")}" data-month-key="${b.key}">${b.label}</button>`;
+      if (b.key === currentKey) classes.push("current");
+      if (b.key === selectedChartBucketKey) classes.push("selected");
+      return `<button type="button" class="${classes.join(" ")}" data-bucket-key="${b.key}">${escapeHtml(b.label)}</button>`;
     })
     .join("");
 
@@ -780,24 +937,35 @@ function renderMonthlyChart(currentMonthKey) {
 }
 
 monthlyChartEl.addEventListener("click", (e) => {
-  const target = e.target.closest("[data-month-key]");
+  const target = e.target.closest("[data-bucket-key]");
   if (!target) return;
-  selectedChartMonthKey = target.dataset.monthKey;
-  renderMonthlyChart(getCurrentMonthKey());
+  selectedChartBucketKey = target.dataset.bucketKey;
+  renderChart();
 });
 
-document.querySelectorAll(".range-btn").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    const months = Number(btn.dataset.months);
-    if (!months || months === chartRangeMonths) return;
-    chartRangeMonths = months;
-    document.querySelectorAll(".range-btn").forEach((b) => {
-      const active = b === btn;
-      b.classList.toggle("active", active);
-      b.setAttribute("aria-pressed", String(active));
-    });
-    renderMonthlyChart(getCurrentMonthKey());
-  });
+chartPeriodTabsEl.addEventListener("click", (e) => {
+  const tab = e.target.closest(".period-tab");
+  if (!tab) return;
+  const nextPeriod = tab.dataset.period;
+  if (!CHART_CONFIG[nextPeriod] || nextPeriod === prefs.chartPeriod) return;
+
+  prefs.chartPeriod = nextPeriod;
+  chartRangeIndex = 0;
+  selectedChartBucketKey = getCurrentChartKey(nextPeriod);
+  savePrefs();
+  syncChartControlsUI();
+  renderChart();
+});
+
+chartRangeToggleEl.addEventListener("click", (e) => {
+  const btn = e.target.closest(".range-btn");
+  if (!btn) return;
+  const nextIdx = Number(btn.dataset.rangeIndex);
+  if (!Number.isInteger(nextIdx) || nextIdx === chartRangeIndex) return;
+
+  chartRangeIndex = nextIdx;
+  syncChartControlsUI();
+  renderChart();
 });
 
 // --- 履歴描画 ---
@@ -1000,7 +1168,7 @@ async function addRecord(amount, label, type, extra = {}) {
 
   records.push(newRecord);
   lastAddedId = newRecord.id;
-  selectedChartMonthKey = getCurrentMonthKey();
+  selectedChartBucketKey = getCurrentChartKey();
   saveLocalRecords({ animateSummary: true });
 
   if (isCloudSynced()) {
@@ -1547,6 +1715,7 @@ window.addEventListener("appinstalled", () => {
 // --- 初期起動 ---
 checkInviteRoomParam();
 syncPrefsUI();
+syncChartControlsUI();
 renderPresetTags();
 render();
 
