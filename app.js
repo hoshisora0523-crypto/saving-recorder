@@ -22,6 +22,7 @@ let records = loadRecordsFromKey(STORAGE_KEY);
 let prefs = loadPrefs();
 let lastAddedId = null;
 let lastAutoFilledAmount = "";
+let editingRecordId = null;
 let chartRangeMonths = 6;
 let selectedChartMonthKey = null;
 let showAllHistory = false;
@@ -97,6 +98,11 @@ const settingHeartyInput = document.getElementById("settingHeartyInput");
 const importFileInput = document.getElementById("importFileInput");
 const importModal = document.getElementById("importModal");
 const importSummaryText = document.getElementById("importSummaryText");
+
+const editRecordModal = document.getElementById("editRecordModal");
+const editRecordMeta = document.getElementById("editRecordMeta");
+const editRecordForm = document.getElementById("editRecordForm");
+const editRecordLabelInput = document.getElementById("editRecordLabelInput");
 
 const toastEl = document.getElementById("toast");
 
@@ -334,6 +340,9 @@ function sanitizeRecordForFirestore(rec) {
   if (Number.isFinite(Number(rec.unitPrice)) && Number(rec.unitPrice) >= 0 && Number(rec.unitPrice) <= 100000) {
     docData.unitPrice = Math.round(Number(rec.unitPrice));
   }
+  if (typeof rec.updatedAt === "string" && rec.updatedAt.trim()) {
+    docData.updatedAt = rec.updatedAt.trim().slice(0, 40);
+  }
   return docData;
 }
 
@@ -491,7 +500,8 @@ async function connectToFamilyRoom(roomCode, { backupExistingLocal = true } = {}
               type: String(d.type || "synced"),
               ...(d.member ? { member: String(d.member) } : {}),
               ...(d.servings ? { servings: Number(d.servings) } : {}),
-              ...(d.unitPrice !== undefined ? { unitPrice: Number(d.unitPrice) } : {})
+              ...(d.unitPrice !== undefined ? { unitPrice: Number(d.unitPrice) } : {}),
+              ...(d.updatedAt ? { updatedAt: String(d.updatedAt) } : {})
             });
           }
         });
@@ -794,7 +804,7 @@ document.querySelectorAll(".range-btn").forEach((btn) => {
 
 function formatRecordTitle(rec) {
   const baseLabel = rec.label || "節約記録";
-  if (rec.servings && !baseLabel.includes("人分")) {
+  if (!rec.updatedAt && rec.servings && !baseLabel.includes("人分")) {
     return `${baseLabel}（${rec.servings}人分）`;
   }
   return baseLabel;
@@ -834,7 +844,10 @@ function renderHistory() {
       </div>
       <div class="history-right">
         <span class="history-amount">+${formatYen(r.amount)}</span>
-        <button type="button" class="del-btn" title="この記録を削除" aria-label="記録を削除" data-id="${escapeHtml(r.id)}">✕</button>
+        <div class="history-actions">
+          <button type="button" class="edit-btn" title="項目名を変更" aria-label="項目名を変更" data-id="${escapeHtml(r.id)}">✏️</button>
+          <button type="button" class="del-btn" title="この記録を削除" aria-label="記録を削除" data-id="${escapeHtml(r.id)}">✕</button>
+        </div>
       </div>
     `;
     fragment.appendChild(li);
@@ -850,6 +863,89 @@ function renderHistory() {
     historyMoreWrap.hidden = true;
   }
 }
+
+function openEditRecordModal(id) {
+  const target = records.find((item) => item.id === id);
+  if (!target) return;
+  editingRecordId = target.id;
+  const memberSuffix = target.member ? ` ・ ${target.member}` : "";
+  editRecordMeta.textContent = `${formatDateLabel(target.date)} ・ +${formatYen(target.amount)}${memberSuffix}`;
+  editRecordLabelInput.value = formatRecordTitle(target);
+  editRecordModal.hidden = false;
+  editRecordLabelInput.focus();
+  editRecordLabelInput.select();
+}
+
+function closeEditRecordModal() {
+  editRecordModal.hidden = true;
+  editingRecordId = null;
+}
+
+async function updateRecordLabelById(id, nextLabel) {
+  const target = records.find((item) => item.id === id);
+  if (!target) return { status: "missing" };
+
+  const trimmed = String(nextLabel || "").trim().slice(0, 100);
+  if (!trimmed) {
+    return { status: "empty", target };
+  }
+
+  const currentDisplayed = formatRecordTitle(target);
+  if (trimmed === target.label && trimmed === currentDisplayed) {
+    return { status: "unchanged", target };
+  }
+
+  target.label = trimmed;
+  target.updatedAt = new Date().toISOString();
+  saveLocalRecords();
+
+  if (isCloudSynced()) {
+    const ref = firebaseSdk.doc(firestoreDb, "families", prefs.roomCode, "records", target.id);
+    try {
+      await firebaseSdk.updateDoc(ref, {
+        label: target.label,
+        updatedAt: target.updatedAt
+      });
+    } catch (err) {
+      if (err?.code === "not-found") {
+        try {
+          await firebaseSdk.setDoc(ref, sanitizeRecordForFirestore(target));
+        } catch (fallbackErr) {
+          console.error("Failed to upsert renamed record in Firestore:", fallbackErr);
+          showToast("クラウド更新の同期に失敗しました");
+        }
+      } else {
+        console.error("Failed to update record label in Firestore:", err);
+        showToast("クラウド更新の同期に失敗しました");
+      }
+    }
+  }
+
+  return { status: "updated", target };
+}
+
+editRecordForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const id = editingRecordId;
+  if (!id) {
+    closeEditRecordModal();
+    return;
+  }
+
+  const result = await updateRecordLabelById(id, editRecordLabelInput.value);
+  closeEditRecordModal();
+
+  if (result.status === "empty") {
+    showToast("空欄のため元の名称を維持しました");
+  } else if (result.status === "updated") {
+    showToast("項目名を更新しました");
+  }
+});
+
+document.getElementById("cancelEditRecordBtn").addEventListener("click", closeEditRecordModal);
+editRecordModal.addEventListener("click", (e) => {
+  if (e.target === editRecordModal) closeEditRecordModal();
+});
 
 async function deleteRecordById(id) {
   const target = records.find((item) => item.id === id);
@@ -872,9 +968,15 @@ async function deleteRecordById(id) {
 }
 
 historyListEl.addEventListener("click", async (e) => {
-  const btn = e.target.closest(".del-btn");
-  if (!btn) return;
-  const removed = await deleteRecordById(btn.dataset.id);
+  const editBtn = e.target.closest(".edit-btn");
+  if (editBtn) {
+    openEditRecordModal(editBtn.dataset.id);
+    return;
+  }
+
+  const delBtn = e.target.closest(".del-btn");
+  if (!delBtn) return;
+  const removed = await deleteRecordById(delBtn.dataset.id);
   if (removed) showToast("記録を削除しました");
 });
 
@@ -1296,7 +1398,8 @@ function normalizeImportedRecords(parsed) {
         label: item.label ? String(item.label) : "節約記録",
         type: item.type ? String(item.type) : "imported",
         ...(item.servings ? { servings: Number(item.servings) } : {}),
-        ...(item.member ? { member: String(item.member) } : {})
+        ...(item.member ? { member: String(item.member) } : {}),
+        ...(item.updatedAt ? { updatedAt: String(item.updatedAt) } : {})
       })
     );
   }
@@ -1401,6 +1504,7 @@ importModal.addEventListener("click", (e) => {
 
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
+    if (!editRecordModal.hidden) closeEditRecordModal();
     if (!presetsModal.hidden) closePresetsModal();
     if (!syncModal.hidden) closeSyncModal();
     if (!settingsModal.hidden) closeSettingsModal();

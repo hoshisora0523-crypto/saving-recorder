@@ -314,6 +314,30 @@
     </div>
   </div>
 
+  <!-- 履歴の項目名編集モーダル -->
+  <div class="modal-backdrop" id="editRecordModal" role="dialog" aria-modal="true" aria-labelledby="editRecordModalTitle" hidden>
+    <div class="modal">
+      <h2 id="editRecordModalTitle">項目名を変更</h2>
+      <p class="modal-note edit-record-meta" id="editRecordMeta"></p>
+      <form class="edit-record-form" id="editRecordForm" novalidate>
+        <label class="field-label">
+          <span>新しい項目名</span>
+          <input
+            type="text"
+            id="editRecordLabelInput"
+            maxlength="100"
+            placeholder="項目名を入力"
+            autocomplete="off"
+          />
+        </label>
+        <div class="modal-actions">
+          <button type="button" class="icon-btn" id="cancelEditRecordBtn">キャンセル</button>
+          <button type="submit" class="primary-action-btn modal-primary-btn save-btn" id="saveEditRecordBtn">保存</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
   <script src="./firebase-config.js"></script>

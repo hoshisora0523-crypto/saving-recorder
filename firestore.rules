@@ -26,7 +26,8 @@ service cloud.firestore {
         && request.resource.data.type.size() <= 32
         && (!('member' in request.resource.data) || (request.resource.data.member is string && request.resource.data.member.size() <= 16))
         && (!('servings' in request.resource.data) || (request.resource.data.servings is number && request.resource.data.servings >= 1 && request.resource.data.servings <= 20))
-        && (!('unitPrice' in request.resource.data) || (request.resource.data.unitPrice is number && request.resource.data.unitPrice >= 0 && request.resource.data.unitPrice <= 100000));
+        && (!('unitPrice' in request.resource.data) || (request.resource.data.unitPrice is number && request.resource.data.unitPrice >= 0 && request.resource.data.unitPrice <= 100000))
+        && (!('updatedAt' in request.resource.data) || (request.resource.data.updatedAt is string && request.resource.data.updatedAt.size() <= 40));
 
       allow delete: if request.auth != null
         && familyId.size() >= 8

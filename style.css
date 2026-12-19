@@ -951,8 +951,14 @@ input[type="file"] {
 .history-right {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex-shrink: 0;
+}
+
+.history-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
 }
 
 .history-amount {
@@ -962,24 +968,45 @@ input[type="file"] {
   font-variant-numeric: tabular-nums;
 }
 
+.edit-btn,
 .del-btn {
   background: none;
   border: none;
   color: #94a3b8;
   font-size: 0.95rem;
   cursor: pointer;
-  width: 32px;
-  height: 32px;
+  width: 34px;
+  height: 34px;
   border-radius: 8px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  transition: background 0.15s, color 0.15s;
+  transition: background 0.15s, color 0.15s, transform 0.08s;
+}
+
+.edit-btn:active,
+.del-btn:active {
+  transform: scale(0.94);
+}
+
+.edit-btn:hover {
+  background: var(--accent-soft);
+  color: var(--accent-hover);
 }
 
 .del-btn:hover {
   background: var(--danger-soft);
   color: var(--danger);
+}
+
+.edit-record-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.edit-record-meta {
+  font-variant-numeric: tabular-nums;
 }
 
 .history-more-wrap {
